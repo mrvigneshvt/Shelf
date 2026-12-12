@@ -229,8 +229,9 @@ fn pack_budget(total: usize, largest: usize) -> usize {
     BUDGET_BYTES.min(scaled as usize)
 }
 
-fn largest_pack(job: &Job, placed: &[Placed]) -> usize {
-    let (changed, tombstones) = changes(job, placed, &tracked(job, placed));
+fn largest_pack<'a>(job: &Job<'a>, selection: &'a Selection) -> usize {
+    let placed = placed_works(job, selection);
+    let (changed, tombstones) = changes(job, &placed, &tracked(job, &placed));
     build_packs(job, &changed, &tombstones).iter().map(Vec::len).max().unwrap_or_default()
 }
 
@@ -253,7 +254,7 @@ fn fit(job: &Job, entries: &[Entry]) -> (usize, usize, Merged) {
         let sizes: Vec<usize> =
             build_packs(job, &placed, &no_tombstones).iter().map(Vec::len).collect();
         let total: usize = sizes.iter().sum();
-        let largest = largest_pack(published, &placed);
+        let largest = largest_pack(published, &selection);
         let budget = pack_budget(total, largest);
         let core_works = placed.iter().filter(|placed| placed.pack == CORE).count();
         let fits = total <= budget && sizes[CORE as usize] <= CORE_BYTES;
