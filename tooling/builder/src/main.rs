@@ -229,8 +229,9 @@ fn pack_budget(total: usize, largest: usize) -> usize {
     BUDGET_BYTES.min(scaled as usize)
 }
 
-fn largest_pack(job: &Job, placed: &[Placed], tombstones: &[Vec<u32>]) -> usize {
-    build_packs(job, placed, tombstones).iter().map(Vec::len).max().unwrap_or_default()
+fn largest_pack(job: &Job, placed: &[Placed]) -> usize {
+    let (changed, tombstones) = changes(job, placed, &tracked(job, placed));
+    build_packs(job, &changed, &tombstones).iter().map(Vec::len).max().unwrap_or_default()
 }
 
 fn fit(job: &Job, entries: &[Entry]) -> (usize, usize, Merged) {
@@ -252,7 +253,7 @@ fn fit(job: &Job, entries: &[Entry]) -> (usize, usize, Merged) {
         let sizes: Vec<usize> =
             build_packs(job, &placed, &no_tombstones).iter().map(Vec::len).collect();
         let total: usize = sizes.iter().sum();
-        let largest = largest_pack(published, &placed, &no_tombstones);
+        let largest = largest_pack(published, &placed);
         let budget = pack_budget(total, largest);
         let core_works = placed.iter().filter(|placed| placed.pack == CORE).count();
         let fits = total <= budget && sizes[CORE as usize] <= CORE_BYTES;
@@ -310,6 +311,28 @@ fn publish(job: &Job, pack: &str, bytes: &[u8]) -> Published {
         pack: pack.to_string(),
         month: job.month.to_string(),
         file,
+    }
+}
+
+fn tracked(job: &Job, placed: &[Placed]) -> Vec<Tracked> {
+    placed
+        .iter()
+        .map(|placed| Tracked {
+            work: placed.work.id,
+            pack: placed.pack,
+            hash: segment::content_hash(&placed.work, job.authors),
+        })
+        .collect()
+}
+
+fn changes<'a>(
+    job: &Job,
+    placed: &[Placed<'a>],
+    tracked: &[Tracked],
+) -> (Vec<Placed<'a>>, Vec<Vec<u32>>) {
+    match job.previous {
+        Some(previous) => delta(previous, placed, tracked),
+        None => (placed.to_vec(), vec![Vec::new(); PACKS.len()]),
     }
 }
 
@@ -393,18 +416,8 @@ fn build_language(job: &Job) -> Option<Vec<Published>> {
     let selection = release::select(&entries, job.books, limit, core_limit, &merged);
     let placed = placed_works(job, &selection);
     export_requests(job, &placed);
-    let tracked: Vec<Tracked> = placed
-        .iter()
-        .map(|placed| Tracked {
-            work: placed.work.id,
-            pack: placed.pack,
-            hash: segment::content_hash(&placed.work, job.authors),
-        })
-        .collect();
-    let (changed, tombstones) = match job.previous {
-        Some(previous) => delta(previous, &placed, &tracked),
-        None => (placed.clone(), vec![Vec::new(); PACKS.len()]),
-    };
+    let tracked = tracked(job, &placed);
+    let (changed, tombstones) = changes(job, &placed, &tracked);
 
     let segments =
         timed(&format!("{code} packs"), || build_packs(job, &changed, &tombstones));
