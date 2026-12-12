@@ -5,7 +5,7 @@
 <script type=application/ld+json>{"@context":"https://schema.org","@type":"WebAPI","description":"Free book API without API key: search books, authors, series, ISBNs, covers and similar books as JSON.","documentation":"https://shlf.bid/docs","isAccessibleForFree":true,"name":"Shelf Book API","provider":{"@type":"Organization","name":"Shelf","url":"https://shlf.bid/"},"url":"https://shlf.bid/api"}</script>{% endblock %}
 {% block body %}<main><h1>Free Book API</h1>
 <p>Search {{ works }} books and {{ authors }} authors in {{ languages }} languages with one open JSON API. No API key, no sign-up, no paid tier, usable straight from the browser. Titles, authors, series in reading order, ISBNs, editions, descriptions, tags, covers and similar books come from Open Library, Wikidata and national libraries.</p>
-<p><a href=/docs>API reference</a> · <a href=/openapi.json>OpenAPI spec</a> · <a href=#python>Python library</a></p>
+<p><a href=/docs>API reference</a> · <a href=/openapi.json>OpenAPI spec</a> · <a href=#clients>Official clients</a></p>
 <h2>Endpoints</h2><p>Every request is a plain <code>GET</code>, answers are JSON, and browsers may call it from any site (CORS). Fields without a value are left out.</p><div class=scroll><table><tr><th>Request<th>Answer</tr>
 <tr><td><code>GET /api/v1/search?q=dune</code><td>Search books by title, author or ISBN, with filters: <code>language</code>, <code>author</code>, <code>tag</code>, <code>year_from</code>, <code>year_to</code>, <code>cover</code>, and up to 250 books per page</tr>
 <tr><td><code>GET /api/v1/suggest?q=harry</code><td>Autocomplete for books and authors, in one <code>language</code> if you like</tr>
@@ -38,9 +38,16 @@ curl https://shlf.bid/api/v1/works/82563</code></pre>
  "series": {"id": 82563, "name": "Harry Potter", "position": 1, "next": 82537},
  "tags": [{"slug": "fantasy", "label": "Fantasy"}]}</code></pre>
 <p>Links follow from the ids: this book's page is <code>https://shlf.bid/b/82563/en</code>, its author's <code>https://shlf.bid/a/23919</code>. With <code>cover</code>, add <code>/160.avif</code>, <code>/320.avif</code> or <code>/640.avif</code> to the page of the book.</p>
-<h2 id=python>Python library</h2>
-<p><a href=https://pypi.org/project/bookinfo/><code>bookinfo</code></a> is the official Python client: one function per endpoint, typed results, automatic retries and no dependencies. Python 3.10 or newer.</p>
-<pre><code>pip install bookinfo</code></pre>
+<h2 id=clients>Official clients</h2>
+<p>One call per endpoint, typed results, automatic retries and few or no dependencies. All of them live in <a href=https://github.com/tn3w/bookinfo>tn3w/bookinfo</a>.</p>
+<div class=scroll><table><tr><th>Language<th>Install<th>Guide</tr>
+<tr><th scope=row>Python<td><code>pip install bookinfo</code><td><a href=https://pypi.org/project/bookinfo/>PyPI</a></tr>
+<tr><th scope=row>JavaScript, TypeScript<td><code>npm install bookinfo-client</code><td><a href=https://www.npmjs.com/package/bookinfo-client>npm</a></tr>
+<tr><th scope=row>Go<td><code>go get github.com/tn3w/bookinfo/packages/go</code><td><a href=https://pkg.go.dev/github.com/tn3w/bookinfo/packages/go>pkg.go.dev</a></tr>
+<tr><th scope=row>Rust<td><code>cargo add bookinfo</code><td><a href=https://crates.io/crates/bookinfo>crates.io</a></tr>
+<tr><th scope=row>Ruby<td><code>gem install bookinfo</code><td><a href=https://rubygems.org/gems/bookinfo>RubyGems</a></tr>
+</table></div>
+<h3 id=python>Python</h3>
 <pre><code>import bookinfo
 
 book = bookinfo.isbn("978-0-7475-3269-9")
@@ -50,11 +57,42 @@ for book in bookinfo.search("dune", tag="science-fiction", year_to=1970):
     print(book.title, bookinfo.cover_url(book, width=640))
 
 work = bookinfo.work(82563, language="de")
-print(work.series.name, work.series.position, work.stats.rating)
+print(work.series.name, work.series.position, work.authors[0].name)
 
 for book in bookinfo.catalogue("en", tag="fantasy", sort="rating", limit=100):
     print(book.title, book.year)</code></pre>
-<p>Unknown ids, wrong parameters and outages raise <code>BookInfoError</code> with a <code>status</code>, <code>code</code> and <code>message</code>. Guide and source: <a href=https://github.com/tn3w/bookinfo>github.com/tn3w/bookinfo</a>.</p>
+<h3>JavaScript and TypeScript</h3>
+<pre><code>import { bookinfo } from 'bookinfo-client';
+
+const book = await bookinfo.isbn('978-0-7475-3269-9');
+console.log(book.title, bookinfo.coverUrl(book, 640));
+
+const books = await bookinfo.search('dune', { tag: 'science-fiction', yearTo: 1970 });</code></pre>
+<h3>Go</h3>
+<pre><code>client := bookinfo.New()
+
+book, err := client.ISBN(ctx, "978-0-7475-3269-9")
+fmt.Println(book.Title, client.CoverURL(book, 640), err)
+
+options := &amp;bookinfo.Options{Tag: "science-fiction", YearTo: 1970}
+books, err := client.Search(ctx, "dune", options)</code></pre>
+<h3>Rust</h3>
+<pre><code>let client = Client::new();
+
+let book = client.isbn("978-0-7475-3269-9")?;
+println!("{} {:?}", book.title, client.cover_url(&amp;book, 640));
+
+let options = Options { year_to: Some(1970), ..Default::default() };
+let books = client.search("dune", options)?;</code></pre>
+<h3>Ruby</h3>
+<pre><code>require "bookinfo"
+
+book = Bookinfo.isbn("978-0-7475-3269-9")
+puts book.title, Bookinfo.cover_url(book, width: 640)
+
+books = Bookinfo.search("dune", tag: "science-fiction", year_to: 1970)</code></pre>
+<h3>Your language is missing?</h3>
+<p>If you write a client for another language, <a href="https://github.com/tn3w/bookinfo/issues/new?title=New%20client">open an issue on tn3w/bookinfo</a> with a link to it, so it can be added as an official client and documented here.</p>
 <h2>Compared with other book APIs</h2><div class=scroll><table><tr><th>API<th>API key<th>Price<th>Series in order<th>Covers<th>Languages</tr>
 <tr><th scope=row>Shelf<td>None<td>Free<td>Yes<td>Yes<td>{{ languages }} catalogues</tr>
 <tr><th scope=row>Google Books<td>For most use<td>Free with quota<td>No<td>Yes<td>Many</tr>

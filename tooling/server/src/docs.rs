@@ -27,8 +27,8 @@ crossorigin=anonymous>\
 .swagger-ui .scheme-container{{display:none}}</style>\
 <div id=swagger-ui><noscript><h1>Shelf Book API reference</h1>\
 <p>Free JSON book API. Overview and endpoints: <a href=/api>shlf.bid/api</a>, \
-spec: <a href=/openapi.json>openapi.json</a>. Python: \
-<code>pip install bookinfo</code>, <a href=/api#python>guide</a>.</p></noscript></div>\
+spec: <a href=/openapi.json>openapi.json</a>, \
+<a href=/api#clients>official clients</a>.</p></noscript></div>\
 <script src={SWAGGER}/swagger-ui-bundle.js integrity={BUNDLE_HASH} \
 crossorigin=anonymous></script>\
 <script src={script} defer></script>",

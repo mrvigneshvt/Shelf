@@ -544,7 +544,10 @@ async fn pages_carry_search_engine_metadata() {
     let api = text_of(send(&app, get("/api")).await).await;
     assert!(api.contains("<h1>Free Book API</h1>") && api.contains("\"WebAPI\""));
     assert!(api.contains("/api/v1/isbn/{isbn}") && api.contains("href=/docs"));
-    assert!(api.contains("pip install bookinfo"));
+    for client in ["pip install", "npm install", "go get", "cargo add", "gem install"] {
+        assert!(api.contains(client), "{client}");
+    }
+    assert!(api.contains("https://github.com/tn3w/bookinfo/issues/new"));
 }
 
 #[tokio::test]

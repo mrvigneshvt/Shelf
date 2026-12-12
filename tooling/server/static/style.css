@@ -482,7 +482,8 @@ body > .shelf,
   contain-intrinsic-size: auto 12rem;
 }
 
-.scroll {
+.scroll,
+pre {
   overflow-x: auto;
 }
 
