@@ -52,6 +52,7 @@ a new section needs no new version, a changed one does.
 | `extras` | `extras.bin` (`SHEX`), a section per language |
 | `people` | `SHPE` file with one section `all`: each author's records of all catalogues and alias numbers merged under the author's own number |
 | `bios` | `SHBI` file, a section per language: machine translated bio by author number |
+| `titles` | `SHBI` file, a section per language: machine translated title by unified work number |
 | `authors` | Every author record of every segment, by author number, then language: u32 author number, u32 language index << 16 \| segment index, u32 slot |
 | `xx.0`, `xx.1`, … | Language `xx`: the segments (`SHLF`) of its current chains in reading order |
 | `xx.ranks` | Its ranks segment |
@@ -74,6 +75,23 @@ another language, most read first, without those `bios-<language>.bin` already h
 are. `builder web` stores a translation only for such a bio and only when it reads as the
 catalogue's language. `/a/{author}/{language}` and `/api/v1/authors/{id}?language=` show
 it in place of the bio, marked "Translated biography." and `"translated": true`.
+
+Titles: the same stage writes `titles-<language>.jsonl`, at most 5,000 per language, most
+read first: works on the pages of authors a catalogue credits that it holds no edition of,
+with no Wikidata label in its language. Author pages show a work another catalogue holds
+under its Wikidata label, else a translated title from the lab, else the machine title,
+with the original as subtitle and "translated title" in the detail line. Machine titles
+are display only: never searched, linked or used to match works.
+
+Translation service: `translate.py --inbox` keeps translating the request files the build
+and the server drop into its inboxes and writes `translations-`, `bios-` and
+`titles-<language>.bin` as it goes. The server reads that directory
+(`SHELF_TRANSLATIONS`) at start and whenever a file changes (checked every minute), so
+finished descriptions, bios and titles show before the next catalogue; their state is
+part of every ETag. With `SHELF_TRANSLATE_QUEUE` it also writes the lab's summaries and
+bios there as `requests-` and `bios-<language>.jsonl` (group readable): into every
+language a page has that has neither a text of its own nor a translation yet, rewritten
+whenever the catalogue, the lab export or the finished translations change.
 
 Research export: `SHELF_LAB` (JSON lines, one fact per line: `kind`, `id`, `field`, `value`,
 `detail`, `year`, `language`, `confirmed`, `sources`), read at start and again when its
@@ -163,6 +181,8 @@ Junk URLs (leading zeros, trailing slashes, `p=0`, query keys the page ignores: 
 | `SHELF_WEB` | unset | Website database file to serve instead of the release mirror |
 | `SHELF_LISTEN` | unset | TCP `host:port`; unset → systemd socket fd 3 |
 | `SHELF_LAB` | `SHELF_DATA/lab/extended.jsonl` | Research export; empty → off |
+| `SHELF_TRANSLATIONS` | `SHELF_DATA/translations` | Translation service results; empty → off |
+| `SHELF_TRANSLATE_QUEUE` | unset | Directory for the lab's translation requests; unset → off |
 
 ```bash
 cargo test
