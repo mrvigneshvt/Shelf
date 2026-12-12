@@ -7,12 +7,19 @@ builder), `output` (translations-<lang>.bin to write), `language` and optionally
 first sentence no job has cached. `--minutes` or `--until` (local HH:MM) bound all jobs
 together, each job getting an even share of the time left: requests left over stay out
 of the output and are asked for again by the next build.
+
+With `--inbox` it runs as a service instead: it keeps translating the requests files
+`<kind>-<lang>.jsonl` (kind `requests`, `bios` or `titles`) the build or the server drop
+into the inbox directories, a few requests of every file in turn, into
+`translations-`, `bios-` and `titles-<lang>.bin` in `--output`, rewritten every
+`--flush` minutes and on exit, then waits for new requests.
 """
 
 import argparse
 import hashlib
 import json
 import re
+import signal
 import sys
 import time
 import zlib
@@ -84,6 +91,8 @@ MAX_LENGTH_RATIO = 2.5
 REPEAT_LIMIT = 3
 COPIED_SHARE = 0.3
 WORD = re.compile(r"\w+")
+SENTENCE_ENDS = (".", "!", "?", "…", "。")
+KINDS = {"requests": "translations", "bios": "bios", "titles": "titles"}
 
 
 def load_requests(path):
@@ -279,12 +288,19 @@ def cache_key(model, pair):
     return hashlib.sha256(f"{model}\n{source}\n{text}".encode()).hexdigest()[:32]
 
 
+def cache_rows(handle):
+    for line in handle:
+        try:
+            yield json.loads(line)
+        except json.JSONDecodeError:
+            continue
+
+
 def load_cache(path):
     if not path or not Path(path).exists():
         return {}
     with open(path, encoding="utf-8") as handle:
-        rows = (json.loads(line) for line in handle if line.strip())
-        return {row["key"]: row["text"] for row in rows}
+        return {row["key"]: row["text"] for row in cache_rows(handle)}
 
 
 def save_cache(path, fresh):
@@ -340,6 +356,12 @@ def write_segment(path, translations):
     compressor = zlib.compressobj(9, zlib.DEFLATED, -zlib.MAX_WBITS)
     blob = compressor.compress(bytes(body)) + compressor.flush()
     Path(path).write_bytes(MAGIC + VERSION.to_bytes(4, "little") + blob)
+
+
+def save_segment(path, translations):
+    partial = Path(f"{path}.partial")
+    write_segment(partial, translations)
+    partial.replace(path)
 
 
 def prepare(requests):
@@ -437,6 +459,12 @@ def report(done, total, started):
     )
 
 
+def ending_like(source, target):
+    if source.rstrip().endswith(SENTENCE_ENDS):
+        return target
+    return target.rstrip(".。")
+
+
 def collect(prepared, grouped, language):
     translations, rejected = {}, {}
     for (request, masked, replacements, _), paragraphs in zip(prepared, grouped):
@@ -445,7 +473,8 @@ def collect(prepared, grouped, language):
         if reason:
             rejected[request["work"]] = reason
             continue
-        translations[request["work"]] = restore(target, replacements)
+        restored = restore(target, replacements)
+        translations[request["work"]] = ending_like(request["text"], restored)
     return translations, rejected
 
 
@@ -460,9 +489,99 @@ def summarize(requests, translations, rejected, merged):
         print(f"rejected {reason}: {count}", file=sys.stderr)
 
 
+def request_name(path):
+    kind, _, language = Path(path).stem.partition("-")
+    return (kind, language) if kind in KINDS and language in NLLB_CODES else None
+
+
+def inbox_requests(inboxes):
+    queued = {}
+    for inbox in inboxes:
+        for path in sorted(Path(inbox).glob("*.jsonl")):
+            named = request_name(path)
+            if not named:
+                continue
+            requests = queued.setdefault(named, {})
+            for request in load_requests(path):
+                requests.setdefault(request["work"], request)
+    order = list(KINDS)
+    ordered = sorted(queued, key=lambda named: (order.index(named[0]), named[1]))
+    return [(named, list(queued[named].values())) for named in ordered]
+
+
+class Store:
+    def __init__(self, directory):
+        self.directory = Path(directory)
+        self.directory.mkdir(parents=True, exist_ok=True)
+        self.texts = {}
+        self.dirty = set()
+
+    def get(self, name):
+        if name not in self.texts:
+            self.texts[name] = read_segment(self.directory / name)
+        return self.texts[name]
+
+    def add(self, name, translations):
+        self.get(name).update(translations)
+        if translations:
+            self.dirty.add(name)
+
+    def flush(self):
+        for name in sorted(self.dirty):
+            save_segment(self.directory / name, self.texts[name])
+        self.dirty.clear()
+
+
+def translate_group(engine, group, language, chosen):
+    engine.aim(language)
+    prepared, grouped = translate_requests(engine, group, chosen)
+    translations, _ = collect(prepared, grouped, language)
+    return translations
+
+
+def serve_round(engine, store, failed, chosen):
+    worked = False
+    for (kind, language), requests in inbox_requests(chosen.inbox):
+        name = f"{KINDS[kind]}-{language}.bin"
+        finished = store.get(name).keys() | failed.setdefault(name, set())
+        pending = [request["work"] for request in requests]
+        pending = [work for work in pending if work not in finished]
+        if not pending:
+            continue
+        wanted = set(pending[: chosen.group])
+        group = [request for request in requests if request["work"] in wanted]
+        translations = translate_group(engine, group, language, chosen)
+        store.add(name, translations)
+        failed[name] |= wanted - translations.keys()
+        left = len(pending) - len(wanted)
+        print(f"{name}: {len(translations)}/{len(wanted)}, {left} left", file=sys.stderr)
+        worked = True
+        if time.time() > chosen.flush_at:
+            store.flush()
+            chosen.flush_at = time.time() + 60 * chosen.flush
+    return worked
+
+
+def serve(engine, chosen):
+    store, failed = Store(chosen.output), {}
+    chosen.share = float("inf")
+    chosen.flush_at = time.time() + 60 * chosen.flush
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+    try:
+        while True:
+            worked = serve_round(engine, store, failed, chosen)
+            store.flush()
+            if not worked:
+                time.sleep(chosen.idle)
+    finally:
+        store.flush()
+
+
 def options():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("jobs", help="JSON lines: requests, output, language, previous")
+    parser.add_argument(
+        "jobs", nargs="?", help="JSON lines: requests, output, language, previous"
+    )
     parser.add_argument("--models-dir", default="models")
     parser.add_argument("--cache", default="cache.jsonl")
     parser.add_argument("--device", default="cpu")
@@ -473,7 +592,15 @@ def options():
     parser.add_argument("--chunk", type=int, default=20000)
     parser.add_argument("--minutes", type=float, help="stop starting new chunks after this")
     parser.add_argument("--until", help="local HH:MM after which no new chunks start")
-    return parser.parse_args()
+    parser.add_argument("--inbox", action="append", help="serve requests from here")
+    parser.add_argument("--output", default="translations", help="served results")
+    parser.add_argument("--group", type=int, default=8, help="requests per file turn")
+    parser.add_argument("--flush", type=float, default=10, help="minutes between saves")
+    parser.add_argument("--idle", type=float, default=60, help="seconds between checks")
+    chosen = parser.parse_args()
+    if not chosen.jobs and not chosen.inbox:
+        parser.error("give a jobs file or --inbox")
+    return chosen
 
 
 def deadline(chosen):
@@ -492,9 +619,7 @@ def run(engine, job, chosen):
     prepared, grouped = translate_requests(engine, requests, chosen)
     translations, rejected = collect(prepared, grouped, job["language"])
     merged = read_segment(job.get("previous")) | translations
-    partial = Path(job["output"] + ".partial")
-    write_segment(partial, merged)
-    partial.replace(job["output"])
+    save_segment(job["output"], merged)
     print(f"{job['language']}:", file=sys.stderr)
     summarize(requests, translations, rejected, merged)
 
@@ -504,6 +629,8 @@ def main():
     end = deadline(chosen)
     chosen.sentences = load_cache(chosen.cache)
     engine = Engine(chosen)
+    if chosen.inbox:
+        return serve(engine, chosen)
     jobs = load_requests(chosen.jobs)
     for index, job in enumerate(jobs):
         chosen.share = time.time() + (end - time.time()) / (len(jobs) - index)
