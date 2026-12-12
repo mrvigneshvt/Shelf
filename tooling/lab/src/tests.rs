@@ -537,3 +537,135 @@ fn requeued_targets_keep_their_facts_in_the_export() {
     let lines = crate::export::lines(&db);
     assert!(lines.iter().any(|line| line["value"] == "Deutsche Biografie"));
 }
+
+const ISBN: &str = "9788804668237";
+
+fn product_page(data: &str) -> String {
+    format!(
+        "<html><head><script type=\"application/ld+json\">{data}</script></head>\
+         <body>ISBN {ISBN}</body></html>"
+    )
+}
+
+fn priced(offers: &str, fallback: &str) -> Option<(String, String)> {
+    let page = product_page(&format!(r#"{{"@type":"Book","offers":{offers}}}"#));
+    crate::prices::offer(&page, ISBN, fallback)
+}
+
+fn pair(amount: &str, currency: &str) -> Option<(String, String)> {
+    Some((amount.into(), currency.into()))
+}
+
+#[test]
+fn reads_prices_from_json_ld_offers() {
+    let listed = r#"[{"@type":"Offer","price":"12.00","priceCurrency":"EUR"}]"#;
+    assert_eq!(priced(listed, "USD"), pair("12.00", "EUR"));
+    assert_eq!(
+        priced(r#"{"Price":12,"priceCurrency":"AUD"}"#, "EUR"),
+        pair("12.00", "AUD")
+    );
+    assert_eq!(priced(r#"{"price":"12,72 €"}"#, "EUR"), pair("12.72", "EUR"));
+    let grouped = r#"{"price":"1.234,5","priceCurrency":"CZK"}"#;
+    assert_eq!(priced(grouped, "EUR"), pair("1234.50", "CZK"));
+    let thousands = r#"{"price":"2,450","priceCurrency":"JPY"}"#;
+    assert_eq!(priced(thousands, "EUR"), pair("2450.00", "JPY"));
+    let variant = |sku: &str, price: &str| {
+        format!(
+            r#"{{"sku":"{sku}","offers":{{"price":"{price}","priceCurrency":"USD"}}}}"#
+        )
+    };
+    let graph = product_page(&format!(
+        r#"{{"@graph":[{{"@type":"ProductGroup","hasVariant":[{},{}]}}]}}"#,
+        variant("9781998382347", "0.99"),
+        variant(ISBN, "10.0")
+    ));
+    assert_eq!(crate::prices::offer(&graph, ISBN, "USD"), pair("10.00", "USD"));
+}
+
+#[test]
+fn ignores_pages_without_a_real_offer_for_the_book() {
+    let other_book = r#"{"@type":"Book","offers":{"price":"9","priceCurrency":"EUR"}}"#;
+    let elsewhere = product_page(other_book).replace(ISBN, "9780000000002");
+    assert_eq!(crate::prices::offer(&elsewhere, ISBN, "EUR"), None);
+    assert_eq!(priced(r#"{"price":"0","priceCurrency":"EUR"}"#, "EUR"), None);
+    assert_eq!(priced(r#"{"price":"9","priceCurrency":"euro"}"#, "EUR"), None);
+    assert_eq!(crate::prices::offer(&product_page("{not json"), ISBN, "EUR"), None);
+}
+
+#[test]
+fn falls_back_to_microdata_prices() {
+    let html = format!(
+        r#"<div itemscope itemtype="https://schema.org/Book">
+        <meta itemprop="gtin13" content="{ISBN}">
+        <div itemprop="offers" itemscope itemtype="https://schema.org/Offer">
+        <meta itemprop="price" content="7.50"/>
+        <meta itemprop="priceCurrency" content="EUR"/></div></div>"#
+    );
+    let found = crate::prices::offer(&html, ISBN, "USD");
+    assert_eq!(found, Some(("7.50".into(), "EUR".into())));
+}
+
+#[test]
+fn robots_rules_match_wildcards_queries_and_old_line_endings() {
+    use crate::web::blocks;
+    assert!(blocks("/*?search=*", "/vyhledavani?search=978"));
+    assert!(!blocks("/*?search=*", "/kniha/978"));
+    assert!(blocks("/src", "/src/?xy=978"));
+    assert!(blocks("/*.pdf$", "/files/a.pdf"));
+    assert!(!blocks("/*.pdf$", "/files/a.pdf?x=1"));
+    assert!(!blocks("/cerca/", "/libro/x/978.html"));
+    let parsed = robots("User-agent: *\rCrawl-delay: 10\rDisallow: /cerca/\r");
+    assert_eq!(parsed.disallowed, ["/cerca/"]);
+    assert_eq!(parsed.delay, std::time::Duration::from_secs(10));
+}
+
+#[test]
+fn exports_prices_and_rechecks_works_after_a_while() {
+    let db = Db::open(":memory:");
+    db.connection()
+        .execute_batch(
+            "INSERT INTO queue (kind, id, label, priority, done, version)
+                 VALUES ('work', '7', 'A', 5, 1, 8), ('work', '8', 'B', 9, 1, 8),
+                        ('work', '9', 'C', 99, NULL, 0);",
+        )
+        .unwrap();
+    assert_eq!(db.unpriced(100).as_deref(), Some("8"));
+    db.mark_priced("8");
+    assert_eq!(db.unpriced(100).as_deref(), Some("7"));
+    db.mark_priced("7");
+    assert_eq!(db.unpriced(100), None);
+    assert_eq!(db.unpriced(-1).as_deref(), Some("8"));
+    let price = |amount: &str| crate::prices::Price {
+        work: "7".into(),
+        store: "Hoepli".into(),
+        isbn: ISBN.into(),
+        amount: amount.into(),
+        currency: "EUR".into(),
+        url: format!("https://www.hoepli.it/libro/x/{ISBN}.html"),
+        fetched: 1_797_000_000,
+    };
+    db.store_price(&price("12.00"));
+    db.store_price(&price("11.00"));
+    let lines: Vec<Value> = crate::export::lines(&db)
+        .into_iter()
+        .filter(|line| line["field"] == "price")
+        .collect();
+    assert_eq!(lines.len(), 1);
+    assert_eq!(lines[0]["value"], "11.00");
+    assert_eq!(lines[0]["store"], "Hoepli");
+    assert_eq!(lines[0]["fetched"], 1_797_000_000);
+    assert_eq!(
+        lines[0]["sources"][0],
+        format!("https://www.hoepli.it/libro/x/{ISBN}.html")
+    );
+}
+
+#[test]
+fn picks_the_first_isbn13_of_a_catalogue_work() {
+    use crate::prices::first_isbn;
+    let listed = json!({"isbns": ["0747532699", "978-0-7475-3269-9"]});
+    assert_eq!(first_isbn(&listed).as_deref(), Some("9780747532699"));
+    let editions = json!({"editions": [{"isbn": ""}, {"isbn": "9783551551672"}]});
+    assert_eq!(first_isbn(&editions).as_deref(), Some("9783551551672"));
+    assert_eq!(first_isbn(&json!({})), None);
+}

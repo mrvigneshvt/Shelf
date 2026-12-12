@@ -8,6 +8,7 @@ pub mod leads;
 pub mod lists;
 pub mod more;
 pub mod parse;
+pub mod prices;
 pub mod research;
 #[cfg(test)]
 mod tests;

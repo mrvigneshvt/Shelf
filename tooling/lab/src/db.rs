@@ -28,6 +28,11 @@ CREATE TABLE IF NOT EXISTS listed (
     award TEXT NOT NULL, title TEXT NOT NULL, author TEXT NOT NULL,
     result TEXT NOT NULL, year INTEGER, url TEXT NOT NULL, kind TEXT, id TEXT,
     PRIMARY KEY (award, title, author, result, year));
+CREATE TABLE IF NOT EXISTS prices (
+    work TEXT NOT NULL, store TEXT NOT NULL, isbn TEXT NOT NULL, amount TEXT NOT NULL,
+    currency TEXT NOT NULL, url TEXT NOT NULL, fetched INTEGER NOT NULL,
+    PRIMARY KEY (work, store));
+CREATE TABLE IF NOT EXISTS priced (work TEXT PRIMARY KEY, checked INTEGER NOT NULL);
 ";
 
 const CLEANUP: &str = "
@@ -652,5 +657,70 @@ impl Db {
                 params![url, text, now()],
             )
             .expect("store page");
+    }
+
+    pub fn store_price(&self, price: &crate::prices::Price) {
+        self.connection()
+            .execute(
+                "INSERT OR REPLACE INTO prices VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![
+                    price.work,
+                    price.store,
+                    price.isbn,
+                    price.amount,
+                    price.currency,
+                    price.url,
+                    price.fetched
+                ],
+            )
+            .expect("store price");
+    }
+
+    pub fn prices(&self) -> Vec<crate::prices::Price> {
+        let connection = self.connection();
+        let mut statement = connection
+            .prepare(
+                "SELECT work, store, isbn, amount, currency, url, fetched FROM prices
+                 ORDER BY work, store",
+            )
+            .expect("prepare prices");
+        statement
+            .query_map([], |row| {
+                Ok(crate::prices::Price {
+                    work: row.get(0)?,
+                    store: row.get(1)?,
+                    isbn: row.get(2)?,
+                    amount: row.get(3)?,
+                    currency: row.get(4)?,
+                    url: row.get(5)?,
+                    fetched: row.get(6)?,
+                })
+            })
+            .expect("query prices")
+            .filter_map(Result::ok)
+            .collect()
+    }
+
+    pub fn mark_priced(&self, work: &str) {
+        self.connection()
+            .execute(
+                "INSERT OR REPLACE INTO priced VALUES (?1, ?2)",
+                params![work, now()],
+            )
+            .expect("mark priced");
+    }
+
+    pub fn unpriced(&self, recheck: i64) -> Option<String> {
+        self.connection()
+            .query_row(
+                "SELECT q.id FROM queue q LEFT JOIN priced p ON p.work = q.id
+                 WHERE q.kind = 'work' AND q.done IS NOT NULL
+                 AND (p.checked IS NULL OR p.checked < ?1)
+                 ORDER BY p.checked IS NOT NULL, q.priority DESC LIMIT 1",
+                [now() - recheck],
+                |row| row.get(0),
+            )
+            .optional()
+            .expect("unpriced")
     }
 }

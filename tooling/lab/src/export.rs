@@ -262,7 +262,14 @@ pub fn lines(db: &Db) -> Vec<Value> {
         all.push(fact);
         all.extend(link_lines(&target, &[listing.url]));
     }
+    all.extend(db.prices().iter().map(price_line));
     all
+}
+
+pub fn price_line(price: &crate::prices::Price) -> Value {
+    json!({"kind": "work", "id": price.work, "field": "price", "value": price.amount,
+        "detail": price.currency, "store": price.store, "isbn": price.isbn,
+        "fetched": price.fetched, "sources": [price.url]})
 }
 
 pub fn write(db: &Db, path: &str) -> std::io::Result<()> {

@@ -32,6 +32,15 @@ async fn main() {
             let db = Db::open(&setting("LAB_DB", "lab.db"));
             lab::export::write(&db, path).expect("export");
         }
+        ["prices", id] => {
+            let db = Db::open(&setting("LAB_DB", "lab.db"));
+            let kept = lab::prices::collect(&db, &Web::new(), id).await;
+            let mine = db.prices().into_iter().filter(|price| price.work == *id);
+            for price in mine {
+                println!("{}", lab::export::price_line(&price));
+            }
+            eprintln!("{kept} prices kept");
+        }
         ["get", url] => {
             println!("{}", Web::new().rendered(url).await.unwrap_or_default())
         }
@@ -47,7 +56,7 @@ async fn main() {
         }
         _ => eprintln!(
             "usage: lab [serve] | lab wikidata | lab lists | lab seed <count> | \
-             lab export <path> | lab run <work|author> <id>"
+             lab export <path> | lab run <work|author> <id> | lab prices <work id>"
         ),
     }
 }

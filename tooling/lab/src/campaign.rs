@@ -272,6 +272,7 @@ pub async fn campaign() {
         tokio::spawn(export::keep_writing(lab.db.clone(), path));
     }
     tokio::spawn(weekly(lab.clone()));
+    tokio::spawn(crate::prices::keep_collecting(lab.clone()));
     let workers: usize = setting("LAB_PARALLEL", "2").parse().unwrap_or(2);
     for _ in 0..workers {
         tokio::spawn(work(lab.clone()));

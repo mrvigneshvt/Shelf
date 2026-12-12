@@ -120,9 +120,18 @@ impl Web {
     }
 
     async fn allowed(&self, url: &str) -> bool {
-        let path = Url::parse(url).map(|url| url.path().to_string()).unwrap_or_default();
+        let Ok(parsed) = Url::parse(url) else { return false };
+        let query = parsed.query().map(|query| format!("?{query}")).unwrap_or_default();
+        let path = format!("{}{query}", parsed.path());
         let robots = self.robots(url).await;
-        !robots.disallowed.iter().any(|rule| path.starts_with(rule.as_str()))
+        !robots.disallowed.iter().any(|rule| blocks(rule, &path))
+    }
+
+    pub async fn page(&self, url: &str) -> Option<String> {
+        if !fetchable(url) || !self.allowed(url).await || !self.polite(url).await {
+            return None;
+        }
+        self.get(url).await.1
     }
 
     async fn polite(&self, url: &str) -> bool {
@@ -252,7 +261,7 @@ pub fn robots(text: &str) -> Robots {
     let mut robots = Robots::default();
     let mut applies = false;
     let mut in_agents = false;
-    for line in text.lines() {
+    for line in text.split(['\n', '\r']) {
         let line = line.split('#').next().unwrap_or("").trim();
         let Some((key, value)) = line.split_once(':') else { continue };
         let (key, value) = (key.trim().to_ascii_lowercase(), value.trim());
@@ -267,11 +276,25 @@ pub fn robots(text: &str) -> Robots {
             continue;
         }
         if key == "disallow" && !value.is_empty() {
-            robots.disallowed.push(value.trim_end_matches('*').to_string());
+            robots.disallowed.push(value.to_string());
         }
         if let ("crawl-delay", Ok(seconds)) = (key.as_str(), value.parse::<f64>()) {
             robots.delay = Duration::from_secs_f64(seconds.clamp(0.0, 60.0));
         }
     }
     robots
+}
+
+pub fn blocks(rule: &str, path: &str) -> bool {
+    let (rule, anchored) =
+        rule.strip_suffix('$').map_or((rule, false), |rule| (rule, true));
+    let mut parts = rule.split('*');
+    let Some(mut rest) = path.strip_prefix(parts.next().unwrap_or_default()) else {
+        return false;
+    };
+    for part in parts {
+        let Some(found) = rest.find(part) else { return false };
+        rest = &rest[found + part.len()..];
+    }
+    !anchored || rest.is_empty()
 }
