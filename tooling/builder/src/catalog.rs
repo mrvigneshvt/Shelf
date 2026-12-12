@@ -237,9 +237,10 @@ const STOP_WORDS: [&str; SOURCE_LANGUAGES.len()] = [
     "não uma os com dos são foi ele ela seu sua seus suas ao pelo pela pelos pelas \
      também muito já está têm quando sem nas num numa isso esse essa mesmo ainda depois \
      onde",
-    "что это как его она они был была было были для или если уже только когда \
+    "и в во на не с со по из к ко у за от до о об что это как его она они был была \
+     было были для или если уже только когда \
      ещё даже меня тебя себя который которая которые очень потом теперь",
-    "gli che di sono alla della nel nella delle dei degli per non più come questo \
+    "gli che di sono alla del della nel nella delle dei degli per non più come questo \
      questa anche suo suoi sue hanno molto tra fra dopo essere stato stata",
     "",
     "",
@@ -264,13 +265,16 @@ const STOP_WORDS: [&str; SOURCE_LANGUAGES.len()] = [
      seva seves perquè així només el les del per com",
     "και το του της την τον των στο στη στην στον από για με που δεν είναι ένα μια οι \
      τα σε ως θα να ένας αυτό πως μας",
-    "і й та що як це він вона вони його її або але якщо вже тільки коли ще навіть \
+    "і й та у в на за з до про не що як це він вона вони його її або але якщо вже \
+     тільки коли ще навіть \
      який яка які дуже потім тепер від між під було були буде також щоб",
-    "се са като към през това че който която които след във със той тя беше бяха още \
+    "и на в с за от до по не се са като към през това че който която които след във \
+     със той тя беше бяха още \
      ако когато защото",
     "и у је да се на за од са су као што или али који која које био била бити ће \
      када већ само још како тако све након између према кроз gde vreme uvek takođe",
-    "في من على إلى عن أن هذا هذه التي الذي كان ما لا هو هي مع كل بين قد لم أو ثم بعد عند",
+    "في من على إلى عن أن هذا هذه التي الذي كان ما لا هو هي مع كل بين قد لم أو ثم بعد \
+     عند",
     "של את על לא הוא היא זה אל עם כי גם או אם כל מה אני היה אבל רק עוד בין אחרי לפני",
     "yra kaip jis jie buvo bus apie prie nuo iki savo labai kuris kuri",
 ];
@@ -2211,6 +2215,18 @@ mod tests {
             }
         }
         assert!(!is_foreign_title("Un nouvel ami", crate::language_index("fr")));
+    }
+
+    #[test]
+    fn titles_with_only_small_words_are_not_foreign() {
+        let foreign = |title, code| is_foreign_title(title, crate::language_index(code));
+        assert!(!foreign("Чувство и чувствительность", "ru"));
+        assert!(!foreign("Цветы на чердаке", "ru"));
+        assert!(!foreign("Сніданок у Тіффані", "uk"));
+        assert!(!foreign("Старецът и морето", "bg"));
+        assert!(!foreign("Storia del cinema italiano", "it"));
+        assert!(foreign("Чувство и чувствительность", "uk"));
+        assert!(foreign("El amor en los tiempos", "it"));
     }
 
     #[test]
