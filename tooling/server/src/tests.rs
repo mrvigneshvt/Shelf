@@ -1,5 +1,7 @@
 use crate::images::{Images, key};
-use crate::library::{Library, WEB, isbn_key, shortened};
+use crate::library::{Library, Member, WEB, isbn_key, shortened};
+use crate::pages::local_title;
+use crate::translated::Translated;
 use crate::{App, assets, router};
 use axum::Router;
 use axum::body::Body;
@@ -1678,4 +1680,154 @@ fn author_pages_prefer_a_native_bio_over_english_and_machine_translations() {
         chosen_bio(empty, Some("Wiki bio.".into()), "en"),
         ("Wiki bio.".into(), false)
     );
+}
+
+fn write_texts(directory: &Path, name: &str, texts: &[(u32, &str)]) {
+    let texts = texts.iter().map(|&(number, text)| (number, text.to_string()));
+    std::fs::write(directory.join(name), translations::file(&texts.collect())).unwrap();
+}
+
+fn translated(texts: &[(&str, &[(u32, &str)])]) -> Translated {
+    let directory = scratch("translations");
+    for (name, found) in texts {
+        write_texts(&directory, name, found);
+    }
+    std::fs::write(directory.join("broken.bin"), "not a translation file").unwrap();
+    std::fs::write(directory.join("notes.txt"), "skipped").unwrap();
+    crate::translated::load(&directory, &crate::translated::listing(&directory))
+}
+
+fn app_with_translations(texts: &[(&str, &[(u32, &str)])]) -> (Router, Arc<App>) {
+    let library = Library::open(database()).expect("fixture");
+    let app = Arc::new(App::new(Some(library), Images::new(scratch("images"))));
+    app.replace_translated(translated(texts));
+    (router(app.clone()), app)
+}
+
+#[tokio::test]
+async fn finished_translations_show_without_a_new_catalogue() {
+    let (app, state) = app_with_translations(&[
+        ("translations-sv.bin", &[(10, "En pojke får veta att han är en trollkarl.")]),
+        ("bios-sv.bin", &[(100, "Brittisk författare av böckerna om Harry Potter.")]),
+        ("bios-de.bin", &[(100, "Maschinell, aber älter als die gespeicherte.")]),
+        ("titles-de.bin", &[(SWEDISH_LATER, "Nächste Reihe, Teil eins")]),
+    ]);
+    let book = page(&app, "/b/10/sv").await;
+    assert!(
+        book.contains("En pojke får veta") && book.contains("Translated description.")
+    );
+    let english = page(&app, "/b/10/en").await;
+    assert!(
+        english.contains("A boy learns") && !english.contains("Translated description.")
+    );
+    let api = json(&app, "/api/v1/works/10?language=sv").await;
+    assert_eq!(api["description"]["text"], "En pojke får veta att han är en trollkarl.");
+    assert_eq!(api["translated"], true);
+
+    let swedish = page(&app, "/a/100/sv").await;
+    assert!(
+        swedish.contains("Brittisk författare")
+            && swedish.contains("Translated biography.")
+    );
+    let german = page(&app, "/a/100/de").await;
+    assert!(german.contains(GERMAN_BIO) && !german.contains("Maschinell"));
+    let english = page(&app, "/a/100/en").await;
+    assert!(english.contains(ENGLISH_BIO) && !english.contains("Translated biography."));
+
+    assert!(german.contains("Nächste Reihe, Teil eins</a> <small>Nästa serie, del ett"));
+    assert!(german.contains("translated title"));
+    assert!(!swedish.contains("Nächste Reihe") && !swedish.contains("translated title"));
+    let found = json(&app, "/api/v1/search?q=N%C3%A4chste").await;
+    assert!(!found.to_string().contains("Nächste Reihe"));
+
+    let before = header_of(&send(&app, get("/b/10/sv")).await, header::ETAG).to_string();
+    state.replace_translated(Translated::default());
+    let after = header_of(&send(&app, get("/b/10/sv")).await, header::ETAG).to_string();
+    assert_ne!(before, after);
+    assert!(!page(&app, "/b/10/sv").await.contains("En pojke"));
+}
+
+#[test]
+fn real_titles_win_over_machine_ones() {
+    let machine = [(10, "Macchina"), (SWEDISH_LATER, "Prossima serie")];
+    let live = translated(&[("titles-it.bin", &machine), ("titles-pl.bin", &machine)]);
+    let library = Library::open(database()).unwrap();
+    let detail = serde_json::json!({"detail": "pl"});
+    let polish = "Harry Potter i Kamień Filozoficzny";
+    let line = lab_line("work", 10, "title_translation", polish, detail);
+    let lab = crate::lab::load(&lab_file(&[line])).unwrap();
+    let local = |member, code| local_title(&library, &lab, &live, member, code);
+    let english = Member { language: 0, work: 10 };
+    let label = "Harry Potter and the Philosopher's Stone".to_string();
+    assert_eq!(local(english, "it"), Some((label, false)));
+    assert_eq!(local(english, "pl"), Some((polish.to_string(), false)));
+    assert_eq!(local(english, "en"), None);
+    let swedish = Member { language: 2, work: SWEDISH_LATER };
+    assert_eq!(local(swedish, "it"), Some(("Prossima serie".to_string(), true)));
+    assert_eq!(local(swedish, "fi"), None);
+}
+
+#[test]
+fn lab_texts_are_queued_where_pages_lack_one() {
+    use crate::translated::{lab_requests, write_queue};
+    use std::os::unix::fs::PermissionsExt;
+    use translations::Request as Queued;
+    let library = Library::open(release()).unwrap();
+    let english = serde_json::json!({"language": "en"});
+    let lines = [
+        lab_line(
+            "work",
+            12,
+            "summary",
+            "A desert planet and its spice.",
+            english.clone(),
+        ),
+        lab_line(
+            "work",
+            10,
+            "summary",
+            "Un garçon sorcier.",
+            serde_json::json!({"language": "fr"}),
+        ),
+        lab_line(
+            "author",
+            100,
+            "bio",
+            "Author of seven books about a wizard school.",
+            english,
+        ),
+        lab_line("author", 100, "bio", "Autorin.", serde_json::json!({"language": "de"})),
+    ];
+    let lab = crate::lab::load(&lab_file(&lines)).unwrap();
+    let listed = |queued: &BTreeMap<String, Vec<Queued>>| -> Vec<(String, Vec<u32>)> {
+        let works = |requests: &Vec<Queued>| requests.iter().map(|r| r.work).collect();
+        queued.iter().map(|(name, requests)| (name.clone(), works(requests))).collect()
+    };
+    let queued = lab_requests(&library, &lab, &Translated::default());
+    let expected =
+        [("bios-sv".to_string(), vec![100]), ("requests-sv".to_string(), vec![10, 12])];
+    assert_eq!(listed(&queued), expected);
+    let dune = &queued["requests-sv"][1];
+    assert_eq!((dune.title.as_str(), dune.source_title.as_str()), ("Dune", "Dune"));
+    assert_eq!(dune.source_language, Some("en"));
+    let bio = &queued["bios-sv"][0];
+    assert_eq!(bio.text, "Author of seven books about a wizard school.");
+    assert_eq!(bio.authors, ["J. K. Rowling", "Joanne Rowling"]);
+
+    let done = translated(&[("bios-sv.bin", &[(100, "Författare.")])]);
+    let queue = scratch("queue").join("translate");
+    std::fs::create_dir_all(&queue).unwrap();
+    std::fs::write(queue.join("bios-fi.jsonl"), "{}").unwrap();
+    write_queue(&queue, &lab_requests(&library, &lab, &done)).unwrap();
+    let mut names: Vec<String> = std::fs::read_dir(&queue)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    assert_eq!(names, ["requests-sv.jsonl"]);
+    let mode =
+        |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+    assert_eq!((mode(&queue), mode(&queue.join("requests-sv.jsonl"))), (0o750, 0o640));
+    let written = std::fs::read_to_string(queue.join("requests-sv.jsonl")).unwrap();
+    assert_eq!(written.lines().count(), 2);
 }

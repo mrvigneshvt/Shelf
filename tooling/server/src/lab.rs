@@ -199,6 +199,21 @@ impl Lab {
     pub fn author(&self, id: u32) -> &[Fact] {
         self.authors.get(&id).map_or(&[], Vec::as_slice)
     }
+
+    pub fn works(&self) -> Vec<(u32, &[Fact])> {
+        by_id(&self.works)
+    }
+
+    pub fn authors(&self) -> Vec<(u32, &[Fact])> {
+        by_id(&self.authors)
+    }
+}
+
+fn by_id(items: &HashMap<u32, Vec<Fact>>) -> Vec<(u32, &[Fact])> {
+    let mut found: Vec<(u32, &[Fact])> =
+        items.iter().map(|(&id, facts)| (id, facts.as_slice())).collect();
+    found.sort_unstable_by_key(|(id, _)| *id);
+    found
 }
 
 pub fn first<'a>(facts: &'a [Fact], field: &str) -> Option<&'a Fact> {

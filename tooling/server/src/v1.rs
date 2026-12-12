@@ -6,6 +6,7 @@ use crate::pages::{
     COVER, MAX_PAGE, PHOTO, RANDOM_DEPTH, cover_path, extend, hit_member, is_named,
     moved, photo_path,
 };
+use crate::translated::Translated;
 use crate::{App, blocking, number};
 use axum::Json;
 use axum::extract::{Path, Query, State};
@@ -333,6 +334,7 @@ fn work_detail(
     id: u32,
     member: Member,
     facts: &[Fact],
+    live: &Translated,
 ) -> Option<Value> {
     let book = library.book(member)?;
     let code = library.code(member);
@@ -375,9 +377,13 @@ fn work_detail(
             "editions": found.editions})
     });
     let description = library.description(member);
-    let translated = description.as_ref().is_some_and(|found| found.translated);
+    let stored = description.as_ref().is_some_and(|found| found.translated);
     let description = description.map(|found| found.text);
     let description = description.or_else(|| lab::text_in(facts, "summary", code));
+    let machine =
+        live.text("translations", code, member.work).filter(|_| description.is_none());
+    let translated = stored || machine.is_some();
+    let description = description.or(machine.map(str::to_string));
     let original_language = lab::first(facts, "original_language");
     let mut detail = summary(library, member, &book);
     let more = json!({
@@ -499,13 +505,13 @@ pub async fn work(
 ) -> Result<Response, ApiError> {
     let id = id_of("work id", &raw)?;
     let code = language_of(params.language.as_deref())?;
-    let lab = app.lab();
+    let (lab, live) = (app.lab(), app.translated());
     let found = blocking(&app, move |library| {
         let member = match library.choose(id, code.as_deref()) {
             Choice::Member(member) => member,
             other => return elsewhere(other, "works", code.as_deref()),
         };
-        match work_detail(library, id, member, lab.work(id)) {
+        match work_detail(library, id, member, lab.work(id), &live) {
             Some(detail) => compact(detail),
             None => ApiError::not_found("Work").into_response(),
         }
@@ -653,6 +659,7 @@ fn author_body(
     id: u32,
     code: Option<&str>,
     facts: &lab::Lab,
+    live: &Translated,
 ) -> Result<Value, ApiError> {
     let wanted = code.and_then(|code| library.language(code));
     let author =
@@ -660,7 +667,7 @@ fn author_body(
     let works: Vec<u32> =
         author.works.iter().map(|member| library.unified_of(member.work)).collect();
     let person = author.person;
-    let stored = library.bio(author.number, &person.bio, code.unwrap_or("en"));
+    let stored = library.bio(author.number, &person.bio, code.unwrap_or("en"), live);
     let photo = photo_path(author.number, PHOTO);
     let facts = facts.author(author.number);
     let pseudonyms = lab::values(facts, "pseudonym");
@@ -712,9 +719,10 @@ pub async fn author(
 ) -> Result<Response, ApiError> {
     let id = id_of("author id", &raw)?;
     let code = language_of(params.language.as_deref())?;
-    let lab = app.lab();
-    let found =
-        blocking(&app, move |library| author_body(library, id, code.as_deref(), &lab));
+    let (lab, live) = (app.lab(), app.translated());
+    let found = blocking(&app, move |library| {
+        author_body(library, id, code.as_deref(), &lab, &live)
+    });
     Ok(reply(found.await))
 }
 

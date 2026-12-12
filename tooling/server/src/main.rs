@@ -8,6 +8,7 @@ mod pages;
 mod release;
 #[cfg(test)]
 mod tests;
+mod translated;
 mod v1;
 
 use axum::Router;
@@ -51,6 +52,7 @@ pub struct App {
     images: Images,
     queries: Semaphore,
     lab: RwLock<Arc<lab::Lab>>,
+    translated: RwLock<Arc<translated::Translated>>,
 }
 
 pub fn hex(bytes: &[u8]) -> String {
@@ -68,6 +70,7 @@ impl App {
             images,
             queries: Semaphore::new(CONCURRENT_QUERIES),
             lab: RwLock::default(),
+            translated: RwLock::default(),
         }
     }
 
@@ -87,12 +90,21 @@ impl App {
         *self.lab.write().expect("lab") = Arc::new(lab);
     }
 
+    pub fn translated(&self) -> Arc<translated::Translated> {
+        self.translated.read().expect("translated").clone()
+    }
+
+    pub fn replace_translated(&self, translated: translated::Translated) {
+        *self.translated.write().expect("translated") = Arc::new(translated);
+    }
+
     pub fn etag(&self, uri: &Uri) -> Option<String> {
         let library = self.library()?;
         let (release, built) = (&library.release, &library.version);
         let path = uri.path_and_query().map_or("", |path| path.as_str());
-        let lab = &self.lab().version;
-        let version = short_hash(&format!("{}{release}{built}{lab}", assets::BUILD));
+        let (lab, translated) = (&self.lab().version, &self.translated().version);
+        let build = assets::BUILD;
+        let version = short_hash(&format!("{build}{release}{built}{lab}{translated}"));
         Some(format!("\"{version}{}\"", short_hash(path)))
     }
 }
@@ -335,6 +347,10 @@ async fn main() {
     }
     if let Some(path) = lab::path(&data) {
         tokio::spawn(lab::keep_current(app.clone(), path));
+    }
+    if let Some(path) = translated::path(&data) {
+        let queue = translated::queue_path();
+        tokio::spawn(translated::keep_current(app.clone(), path, queue));
     }
     match std::env::var("SHELF_WEB").ok().filter(|path| !path.is_empty()) {
         Some(path) => tokio::spawn(keep_local(app.clone(), data, PathBuf::from(path))),

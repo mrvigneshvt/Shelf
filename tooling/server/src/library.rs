@@ -1,4 +1,5 @@
 use crate::images::cover_url;
+use crate::translated::{Translated, native};
 use builder::reader::Series as ListedSeries;
 use builder::reader::{Book, Catalogue, Data, Description, Facts, Popularity, isbn_of};
 use builder::search::{Hit, search_all};
@@ -57,6 +58,7 @@ pub struct Library {
     extras: Option<Sidecar>,
     people: Option<Sidecar>,
     bios: Option<Sidecar>,
+    titles: Option<Sidecar>,
     authors: Vec<AuthorEntry>,
     author_aliases: HashMap<u32, u32>,
     author_groups: HashMap<u32, Vec<u32>>,
@@ -209,6 +211,7 @@ impl Library {
             extras: site.extras,
             people: site.people,
             bios: site.bios,
+            titles: site.titles,
             authors: site.index.authors,
             author_aliases: site.works.authors.iter().copied().collect(),
             author_groups: author_groups(&site.works),
@@ -500,13 +503,35 @@ impl Library {
         merged(records)
     }
 
-    pub fn bio(&self, author: u32, written: &str, code: &str) -> Description {
-        let bios = self.bios.as_ref();
-        let translated = bios.and_then(|bios| bios.text_of(code, author));
-        Description {
-            translated: translated.is_some(),
-            text: translated.unwrap_or_else(|| written.to_string()),
+    /// The bio of `author` on a page in `code`: the stored translation of a bio
+    /// `written` in another language, else one the service finished, else as written.
+    pub fn bio(
+        &self,
+        author: u32,
+        written: &str,
+        code: &str,
+        live: &Translated,
+    ) -> Description {
+        let stored = self.bios.as_ref().and_then(|bios| bios.text_of(code, author));
+        let foreign = !native(written, code);
+        let finished = live.text("bios", code, author).filter(|_| foreign);
+        match stored.or_else(|| finished.map(str::to_string)) {
+            Some(text) => Description { text, translated: true },
+            None => Description { text: written.to_string(), translated: false },
         }
+    }
+
+    /// The machine title, for pages in `code`, of a work another language holds.
+    pub fn machine_title(
+        &self,
+        member: Member,
+        code: &str,
+        live: &Translated,
+    ) -> Option<String> {
+        let unified = self.unified_of(member.work);
+        let stored =
+            self.titles.as_ref().and_then(|titles| titles.text_of(code, unified));
+        stored.or_else(|| live.text("titles", code, unified).map(str::to_string))
     }
 
     fn credited(&self, number: u32) -> Vec<u32> {

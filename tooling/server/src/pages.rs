@@ -1,9 +1,10 @@
 use crate::http::{CACHE_DAILY, NO_STORE, with_cache};
 use crate::images::cover_url;
-use crate::lab::{self, Detail, Fact, Item, View, WORK_FIELDS};
+use crate::lab::{self, Detail, Fact, Item, Lab, View, WORK_FIELDS};
 use crate::library::{
     Choice, Library, Member, Series, isbn_key, language_name, native_name,
 };
+use crate::translated::Translated;
 use crate::{App, blocking, number};
 use askama::Template;
 use axum::extract::{Path, Query, State};
@@ -520,6 +521,48 @@ pub fn rows(library: &Library, members: &[Member]) -> Vec<Row> {
     books.map(|(member, book)| book_row(library, member, &book)).collect()
 }
 
+/// The title of a work another language holds on a page in `code`: a Wikidata label or
+/// a translated title the lab found, else a machine translation, marked `true`.
+pub fn local_title(
+    library: &Library,
+    lab: &Lab,
+    live: &Translated,
+    member: Member,
+    code: &str,
+) -> Option<(String, bool)> {
+    if library.code(member) == code {
+        return None;
+    }
+    let extras = library.extras(member).unwrap_or_default();
+    let label = extras.titles.into_iter().find(|(known, _)| known == code);
+    let facts = lab.work(library.unified_of(member.work));
+    let found = lab::all(facts, "title_translation").find(|fact| fact.detail == code);
+    let real = label.map(|(_, title)| title).or_else(|| found.map(|f| f.value.clone()));
+    let machine = || library.machine_title(member, code, live).map(|title| (title, true));
+    real.map(|title| (title, false)).or_else(machine)
+}
+
+fn rows_in(
+    library: &Library,
+    lab: &Lab,
+    live: &Translated,
+    members: &[Member],
+    code: &str,
+) -> Vec<Row> {
+    let row = |&member: &Member| {
+        let mut row = book_row(library, member, &library.book(member)?);
+        let Some((title, machine)) = local_title(library, lab, live, member, code) else {
+            return Some(row);
+        };
+        row.subtitle = std::mem::replace(&mut row.title, title);
+        if machine {
+            row.detail = format!("{} · translated title", row.detail);
+        }
+        Some(row)
+    };
+    members.iter().filter_map(row).collect()
+}
+
 fn encode_query(text: &str) -> String {
     text.bytes()
         .map(|byte| match byte {
@@ -919,13 +962,14 @@ fn id_and_code(segments: Vec<String>) -> Option<(u32, Option<String>)> {
 
 pub async fn book(State(app): Shared, Path(segments): Path<Vec<String>>) -> Response {
     let Some((id, code)) = id_and_code(segments) else { return not_found() };
-    let lab = app.lab();
+    let (lab, live) = (app.lab(), app.translated());
     let page = blocking(&app, move |library| {
         let member = match resolve(library, "/b", id, code.as_deref()) {
             Ok(member) => member,
             Err(target) => return target.map_or_else(not_found, moved),
         };
-        book_view(library, id, member, lab.work(id)).map_or_else(not_found, render)
+        let page = book_view(library, id, member, lab.work(id), &live);
+        page.map_or_else(not_found, render)
     });
     respond(page.await)
 }
@@ -1159,6 +1203,7 @@ fn book_view(
     id: u32,
     member: Member,
     lab_facts: &[Fact],
+    live: &Translated,
 ) -> Option<BookPage> {
     let book = library.book(member)?;
     let code = library.code(member);
@@ -1172,9 +1217,12 @@ fn book_view(
     if !description_text.is_empty() {
         known.push("summary");
     }
-    let description =
-        lab::text_in(lab_facts, "summary", code).filter(|_| description_text.is_empty());
-    let description = description.unwrap_or(description_text);
+    let missing = description_text.is_empty();
+    let native = lab::text_in(lab_facts, "summary", code).filter(|_| missing);
+    let machine = live.text("translations", code, member.work);
+    let machine = machine.filter(|_| missing && native.is_none()).map(str::to_string);
+    let translated = translated || machine.is_some();
+    let description = native.or(machine).unwrap_or(description_text);
     let series = library.series(member);
     if series.is_some() {
         known.push("series");
@@ -1285,7 +1333,7 @@ pub async fn author(
 ) -> Response {
     let Some((number, code)) = id_and_code(segments) else { return not_found() };
     let page = params.p.min(MAX_PAGE);
-    let lab = app.lab();
+    let (lab, live) = (app.lab(), app.translated());
     let found = blocking(&app, move |library| {
         let wanted = match code.as_deref().map(|code| library.language(code)) {
             Some(None) => return not_found(),
@@ -1334,7 +1382,7 @@ pub async fn author(
             (born, died) => format!("{born}–{died}"),
         };
         let facts = lab.author(number);
-        let stored = library.bio(number, &author.person.bio, page_code);
+        let stored = library.bio(number, &author.person.bio, page_code, &live);
         let native = lab::text_in(facts, "bio", page_code);
         let (bio, translated) = chosen_bio(stored, native, page_code);
         let bio = bio.replace("**", "");
@@ -1371,7 +1419,7 @@ pub async fn author(
             others: author_others(library, number, facts, page_code),
             photo: photo_path(number, PHOTO).unwrap_or_default(),
             links,
-            rows: rows(library, &works[pager.shown]),
+            rows: rows_in(library, &lab, &live, &works[pager.shown], page_code),
             previous: pager.previous,
             next: pager.next,
         })
