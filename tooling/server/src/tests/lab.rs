@@ -564,7 +564,7 @@ fn price_line(store: &str, currency: &str, age_days: u64) -> String {
 }
 
 #[tokio::test]
-async fn book_pages_link_bookstores_with_fresh_prices() {
+async fn book_pages_list_only_bookstores_with_fresh_prices() {
     let mut lines = lab_fixture();
     lines.push(price_line("Barnes & Noble", "USD", 2));
     lines.push(price_line("Waterstones", "GBP", 40));
@@ -573,22 +573,21 @@ async fn book_pages_link_bookstores_with_fresh_prices() {
     assert_eq!(shared.lab().prices(10).len(), 2);
     let stone = page(&app, "/b/10").await;
     let buy = stone.split("<p class=buy>").nth(1).unwrap().split("</p>").next().unwrap();
-    assert!(buy.contains(&format!("href=\"https://bookshop.org/book/{STONE_ISBN}\"")));
     assert!(
         buy.contains(&format!("href=\"https://www.store.example/book/{STONE_ISBN}\""))
     );
     assert!(buy.contains("Barnes &#38; Noble</a> <small>12.50 USD ("));
-    assert!(buy.contains(&format!("waterstones.com/books/search/term/{STONE_ISBN}")));
+    assert!(!buy.contains("bookshop.org") && !buy.contains("waterstones.com"));
     assert!(!buy.contains("GBP") && !buy.contains("dollars"));
     let german = page(&app, "/b/10/de").await;
-    assert!(german.contains("https://www.thalia.de/suche?sq="));
-    assert!(!german.contains("12.50 USD"));
+    assert!(!german.contains("<p class=buy>"));
     let api = json(&app, "/api/v1/works/10").await;
     assert_eq!(api["isbns"][0], STONE_ISBN);
     let stores = api["buy"].as_array().unwrap();
-    let priced = stores.iter().find(|store| store["store"] == "Barnes & Noble").unwrap();
-    assert_eq!(priced["price"]["amount"], "12.50");
-    assert_eq!(priced["price"]["currency"], "USD");
-    let stale = stores.iter().find(|store| store["store"] == "Waterstones").unwrap();
-    assert!(stale.get("price").is_none());
+    assert_eq!(stores.len(), 1);
+    assert_eq!(stores[0]["store"], "Barnes & Noble");
+    assert_eq!(stores[0]["price"]["amount"], "12.50");
+    assert_eq!(stores[0]["price"]["currency"], "USD");
+    let german = json(&app, "/api/v1/works/10?language=de").await;
+    assert!(german.get("buy").is_none_or(|buy| buy.as_array().unwrap().is_empty()));
 }

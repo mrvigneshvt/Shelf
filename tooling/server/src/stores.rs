@@ -250,7 +250,9 @@ pub fn for_book(library: &Library, member: Member, prices: &[Price]) -> Vec<Buy>
     let query = format!("{} {}", book.title, author.unwrap_or_default());
     let isbn = library.isbns(member).into_iter().next();
     let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
-    buy(library.code(member), isbn.as_deref(), &query, prices, now.as_secs())
+    let stores =
+        buy(library.code(member), isbn.as_deref(), &query, prices, now.as_secs());
+    stores.into_iter().filter(|store| store.price.is_some()).collect()
 }
 
 #[cfg(test)]
