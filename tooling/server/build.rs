@@ -117,6 +117,9 @@ fn main() {
             Some("woff2") => {
                 assets.push(built(stem, "woff2", "font/woff2", bytes.clone()))
             }
+            Some("css") if stem.starts_with("swagger") => {
+                assets.push(built(stem, "css", "text/css", bytes.clone()))
+            }
             Some("css") => {
                 let css = minify_css(&linked(&source, &assets));
                 let text = String::from_utf8_lossy(&css);
@@ -125,6 +128,9 @@ fn main() {
             }
             Some("js") if stem == "theme" => {
                 assets.push(built(stem, "js", "text/javascript", wrapped(&source)))
+            }
+            Some("js") if stem.starts_with("swagger") => {
+                assets.push(built(stem, "js", "text/javascript", bytes.clone()))
             }
             Some("js") => scripts.push_str(&source),
             other => panic!("unsupported asset type {other:?}"),

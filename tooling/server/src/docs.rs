@@ -4,12 +4,6 @@ use axum::response::{Html, IntoResponse, Response};
 use std::sync::LazyLock;
 
 const SPEC: &str = include_str!("../openapi.json");
-const SWAGGER: &str = "https://cdn.jsdelivr.net/npm/swagger-ui-dist@5.17.14";
-const STYLE_HASH: &str =
-    "sha384-wxLW6kwyHktdDGr6Pv1zgm/VGJh99lfUbzSn6HNHBENZlCN7W602k9VkGdxuFvPn";
-const BUNDLE_HASH: &str =
-    "sha384-wmyclcVGX/WhUkdkATwhaK1X1JtiNrr2EoYJ+diV3vj4v6OC5yCeSu+yW13SYJep";
-
 static PAGE: LazyLock<String> = LazyLock::new(|| {
     format!(
         "<!doctype html><html lang=en><meta charset=utf-8>\
@@ -18,8 +12,7 @@ static PAGE: LazyLock<String> = LazyLock::new(|| {
 <meta name=description content=\"OpenAPI reference of the free Shelf book API: search, \
 works, ISBN lookup, series, authors, similar books and covers. No API key.\">\
 <link rel=canonical href=https://shlf.bid/docs><link rel=icon href={icon}>\
-<link rel=stylesheet href={SWAGGER}/swagger-ui.css integrity={STYLE_HASH} \
-crossorigin=anonymous>\
+<link rel=stylesheet href={style}>\
 <style>.swagger-ui .opblock-get .opblock-summary-method{{background:#1d65a6}}\
 .swagger-ui .info .title small.version-stamp{{background:#3b6e00}}\
 .swagger-ui .info a{{color:#1a5fb4}}\
@@ -29,10 +22,10 @@ crossorigin=anonymous>\
 <p>Free JSON book API. Overview and endpoints: <a href=/api>shlf.bid/api</a>, \
 spec: <a href=/openapi.json>openapi.json</a>, \
 <a href=/api#clients>official clients</a>.</p></noscript></div>\
-<script src={SWAGGER}/swagger-ui-bundle.js integrity={BUNDLE_HASH} \
-crossorigin=anonymous></script>\
-<script src={script} defer></script>",
+<script src={bundle} defer></script><script src={script} defer></script>",
         icon = crate::assets::FAVICON,
+        style = crate::assets::SWAGGER_STYLE,
+        bundle = crate::assets::SWAGGER_BUNDLE,
         script = crate::assets::SCRIPT,
     )
 });

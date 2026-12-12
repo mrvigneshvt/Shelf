@@ -84,9 +84,11 @@ async fn browsers_get_suggestions_without_a_token() {
 async fn docs_serve_swagger_and_the_openapi_spec() {
     let app = app();
     let page = text_of(send(&app, get("/docs")).await).await;
-    assert!(page.contains("swagger-ui-bundle.js") && page.contains(assets::SCRIPT));
-    assert_eq!(page.matches("integrity=sha384-").count(), 2);
-    assert_eq!(page.matches("crossorigin=anonymous").count(), 2);
+    for asset in [assets::SWAGGER_STYLE, assets::SWAGGER_BUNDLE, assets::SCRIPT] {
+        assert!(page.contains(asset), "{asset}");
+        assert_eq!(send(&app, get(asset)).await.status(), StatusCode::OK);
+    }
+    assert!(!page.contains("src=http") && !page.contains("stylesheet href=http"));
     let spec = send(&app, get("/openapi.json")).await;
     assert_eq!(header_of(&spec, header::CONTENT_TYPE), "application/json");
     let spec: serde_json::Value = serde_json::from_str(&text_of(spec).await).unwrap();

@@ -12,7 +12,7 @@ author and series pages, the JSON API and AVIF covers. The app loads covers from
 | `src/release.rs` | Mirrors the newest `catalogue-*` release's website database into `SHELF_DATA` |
 | `src/lab.rs` | Research export: work and author facts merged into pages and API |
 | `src/pages.rs`, `templates/` | HTML pages (askama), home page FAQ |
-| `static/`, `build.rs` | CSS, scripts, fonts, images; minified, hashed and served from `/s/` |
+| `static/`, `build.rs` | CSS, scripts, fonts, images; minified, hashed and served from `/s/`. `swagger_*` is [Swagger UI](https://github.com/swagger-api/swagger-ui) 5.17.14 (Apache-2.0), unchanged |
 | `src/v1.rs`, `src/v1/` | JSON API; every answer is tested against `openapi.json` |
 | `src/http.rs` | Canonical URLs, cache and security headers, ETag, assets |
 | `src/images.rs` | Cover fetch, trim, AVIF encode, disk cache |
