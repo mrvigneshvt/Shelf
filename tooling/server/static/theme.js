@@ -23,7 +23,8 @@ const apply = () => {
   light.media = theme === 'light' ? 'all' : 'not all';
 
   for (const source of document.querySelectorAll('source[data-theme]')) {
-    source.media = source.dataset.theme === theme ? 'all' : 'not all';
+    const active = source.dataset.theme === theme;
+    source.media = active ? (source.dataset.media ?? 'all') : 'not all';
   }
 };
 

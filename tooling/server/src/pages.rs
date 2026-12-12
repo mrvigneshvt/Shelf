@@ -205,6 +205,10 @@ struct Message {
 }
 
 #[derive(Template)]
+#[template(path = "missing.html")]
+struct Missing;
+
+#[derive(Template)]
 #[template(path = "results.html")]
 struct Results {
     query: String,
@@ -458,7 +462,7 @@ fn render(template: impl Template) -> Response {
 }
 
 pub fn not_found() -> Response {
-    (StatusCode::NOT_FOUND, render(Message { text: "Not found." })).into_response()
+    (StatusCode::NOT_FOUND, render(Missing)).into_response()
 }
 
 fn respond(page: Option<Response>) -> Response {

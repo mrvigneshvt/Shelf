@@ -1,0 +1,9 @@
+{% extends "base.html" %}
+{% block title %}Page not found – Shelf{% endblock %}
+{% block head %}<meta name=robots content=noindex>{% endblock %}
+{% block search %}{% endblock %}
+{% block body %}<main class=missing><picture><source data-theme=dark data-media="(max-aspect-ratio: 5/6)" media="(prefers-color-scheme: dark) and (max-aspect-ratio: 5/6)" srcset={{ crate::assets::MISSING_DARK_TALL }} width=1080 height=1350><source data-theme=dark media="(prefers-color-scheme: dark)" srcset={{ crate::assets::MISSING_DARK_WIDE }} width=1920 height=1080><source media="(max-aspect-ratio: 5/6)" srcset={{ crate::assets::MISSING_TALL }} width=1080 height=1350><img src={{ crate::assets::MISSING_WIDE }} width=1920 height=1080 alt="The library shelf with one book missing, its neighbour leaning into the gap, and the shelf label below it that reads 404"></picture>
+<h1>This book is not on the shelf</h1>
+<p>Someone may have borrowed it, or it was never here. The rest of the library is still in place.</p>
+<form action=/s role=search><input name=q type=search placeholder="Search by title, author or ISBN" aria-label="Search the catalogue" autocomplete=off><button>Search</button></form>
+<p><a href=/>Back to the library</a> or <a href=/random>take a random book</a></p></main>{% endblock %}

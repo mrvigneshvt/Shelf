@@ -337,7 +337,7 @@ async fn pages_render_the_catalogue() {
     {
         let response = send(&app, get(missing)).await;
         assert_eq!(response.status(), StatusCode::NOT_FOUND, "{missing}");
-        assert!(text_of(response).await.contains("Not found."));
+        assert!(text_of(response).await.contains("This book is not on the shelf"));
     }
     let rowling = page(&app, "/a/100/en").await;
     assert!(rowling.contains("<h1>J. K. Rowling</h1>") && rowling.contains("4 books"));
@@ -469,6 +469,26 @@ async fn lost_books_page_renders_and_home_links_to_it() {
     let pages = page(&app, "/sitemap/pages.xml").await;
     assert!(pages.contains("<loc>https://shlf.bid/lost-books</loc>"));
     assert!(pages.contains("<loc>https://shlf.bid/</loc>"));
+}
+
+#[tokio::test]
+async fn missing_pages_show_the_empty_shelf_uncached() {
+    let app = app();
+    let response = send(&app, get("/nowhere")).await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    assert_eq!(header_of(&response, header::CACHE_CONTROL), "no-store");
+    let html = text_of(response).await;
+    assert_eq!(html.matches("<main").count(), 1);
+    assert!(html.contains(&format!("<img src={} ", assets::MISSING_WIDE)));
+    for image in
+        [assets::MISSING_TALL, assets::MISSING_DARK_WIDE, assets::MISSING_DARK_TALL]
+    {
+        assert!(html.contains(&format!("srcset={image} ")), "{image}");
+    }
+    assert!(html.contains("alt=\"The library shelf with one book missing"));
+    assert!(html.contains("<a href=/>") && html.contains("role=search"));
+    let image = send(&app, get(assets::MISSING_WIDE)).await;
+    assert_eq!(image.headers()[header::CONTENT_TYPE], "image/avif");
 }
 
 #[tokio::test]
