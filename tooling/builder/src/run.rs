@@ -8,13 +8,15 @@
 //!    language's segments, ranks, state and sidecars (`crate::build`).
 //! 2. `pool`: merged sidecars and manifest, `works.bin`, the QA report, and what language
 //!    versions lend each other: description requests and themes.
-//! 3. `translations`: `translate.py` over the description requests, then the author bios
-//!    most read first, model loaded once, within `--translate-minutes` or until the local
-//!    time `--translate-until` (HH:MM), each language job getting an even share.
+//! 3. `translations`: the description, author bio and title requests. When the
+//!    translation service runs (`<data>/translate/out` exists) they go to its inbox
+//!    `<data>/translate/requests` and the stage takes what it finished so far; otherwise
+//!    `translate.py` runs here, model loaded once, within `--translate-minutes` or until
+//!    the local time `--translate-until` (HH:MM), each language job getting an even share.
 //! 4. `release`: `<work>/out/<release>/`, patched with translations and pooled themes.
 //!    Publishing starts here: the directory holds exactly the files of a release.
 //! 5. `web`: `<work>/out/<release>-web/`, `books.bin` and `books.json` for the website;
-//!    translated bios are kept in `<work>/bios` for the next run.
+//!    translated bios and titles are kept in `<work>/bios` for the next run.
 
 use crate::{Build, qa, supplement};
 use builder::fetch::{self, Layout};
@@ -22,7 +24,7 @@ use builder::libraries::{SHARED_LANGUAGES, Source};
 use builder::reader::parse_name;
 use builder::works::Works;
 use builder::{Built, LANGUAGE_COUNT, LANGUAGES, parallel, release, sidecar, unify};
-use builder::{language_index, web};
+use builder::{language_index, translations, web};
 use serde_json::{Value, json};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -147,6 +149,10 @@ impl Run {
 
     fn bios(&self) -> PathBuf {
         self.work.join("bios")
+    }
+
+    fn service(&self) -> PathBuf {
+        self.data.join("translate")
     }
 
     fn union(&self) -> PathBuf {
@@ -369,38 +375,78 @@ fn merged_requests(sources: &[PathBuf]) -> String {
     fresh.map(|line| line + "\n").collect()
 }
 
-/// One translator job per requests file `<kind>-<language>.jsonl` in `stage`, catalogue
-/// descriptions before author bios; its output starts as the stored file, so requests
-/// left untranslated lose nothing.
-fn translation_jobs(run: &Run, stage: &Path) -> String {
-    let mut requests: Vec<(bool, PathBuf, String, String)> = Vec::new();
+/// A requests file `<kind>-<language>.jsonl` in the stage: the translations file it
+/// asks for and where the earlier runs' one is kept.
+struct Requested {
+    rank: usize,
+    requests: PathBuf,
+    file: String,
+    code: String,
+    stored: PathBuf,
+}
+
+/// Every requests file in `stage`, catalogue descriptions before author bios and titles.
+fn requested(run: &Run, stage: &Path) -> Vec<Requested> {
+    let kinds = ["requests", "bios", "titles"];
+    let mut found = Vec::new();
     for path in files(stage) {
         let name = file_name(&path);
         let stem = name.strip_suffix(".jsonl").and_then(|stem| stem.split_once('-'));
         let Some((kind, code)) = stem else {
             continue;
         };
+        let Some(rank) = kinds.iter().position(|known| *known == kind) else {
+            continue;
+        };
         let file = format!("{}-{code}.bin", kind.replace("requests", "translations"));
-        let code = code.to_string();
-        requests.push((kind == "bios", path, file, code));
+        let kept = if rank == 0 { run.previous() } else { run.bios() };
+        let stored = kept.join(&file);
+        found.push(Requested {
+            rank,
+            requests: path,
+            file,
+            code: code.to_string(),
+            stored,
+        });
     }
-    requests.sort();
+    found.sort_by(|a, b| a.rank.cmp(&b.rank).then(a.requests.cmp(&b.requests)));
+    found
+}
+
+/// One translator job per requests file; its output starts as the stored file, so
+/// requests left untranslated lose nothing.
+fn translation_jobs(run: &Run, stage: &Path) -> String {
     let mut jobs = String::new();
-    for (bios, path, file, code) in requests {
-        let stored = if bios { run.bios() } else { run.previous() };
-        let (previous, output) = (stored.join(&file), stage.join(&file));
-        if previous.exists() {
-            std::fs::copy(&previous, &output).expect("keep stored translations");
+    for requested in requested(run, stage) {
+        let output = stage.join(&requested.file);
+        if requested.stored.exists() {
+            std::fs::copy(&requested.stored, &output).expect("keep stored translations");
         }
         let job = json!({
-            "requests": path,
+            "requests": requested.requests,
             "output": output,
-            "language": code,
-            "previous": previous,
+            "language": requested.code,
+            "previous": requested.stored,
         });
         jobs += &format!("{job}\n");
     }
     jobs
+}
+
+/// Hands every requests file to the translation service's inbox and writes each
+/// translations file as the stored one with what the service finished laid over it.
+fn hand_over(run: &Run, stage: &Path) {
+    let (inbox, finished) = (run.service().join("requests"), run.service().join("out"));
+    std::fs::create_dir_all(&inbox).expect("create translation inbox");
+    for requested in requested(run, stage) {
+        let queued = inbox.join(file_name(&requested.requests));
+        let partial = queued.with_extension("partial");
+        std::fs::copy(&requested.requests, &partial).expect("queue requests");
+        std::fs::rename(&partial, &queued).expect("queue requests");
+        let layers = [requested.stored, finished.join(&requested.file)];
+        let merged = translations::merged(&layers);
+        std::fs::write(stage.join(&requested.file), merged).expect("write translations");
+    }
 }
 
 fn translate(run: &Run, stage: &Path) {
@@ -411,7 +457,10 @@ fn translate(run: &Run, stage: &Path) {
         std::fs::write(stage.join(&name), requests).expect("write requests");
     }
     let bios = web::requests(&pool.join("release"), stage, Some(&run.bios()));
-    bios.unwrap_or_else(|error| panic!("bio requests: {error}"));
+    bios.unwrap_or_else(|error| panic!("bio and title requests: {error}"));
+    if run.service().join("out").exists() {
+        return hand_over(run, stage);
+    }
     let jobs = translation_jobs(run, stage);
     let python = run.data.join("venv/bin/python");
     let models = run.data.join("models");
@@ -500,14 +549,15 @@ pub fn command(arguments: &[String]) {
     }
 }
 
-/// Keeps this run's translated bios for the next run, then writes `books.bin` and its
-/// `books.json` from the release with the earlier segments its manifest lists.
+/// Keeps this run's translated bios and titles for the next run, then writes `books.bin`
+/// and its `books.json` from the release with the earlier segments its manifest lists.
 fn web(run: &Run, output: &Path) {
     let translations = run.stage("translations");
     std::fs::create_dir_all(run.bios()).expect("create bios directory");
     let bios = files(&translations).into_iter().filter(|path| {
         let name = file_name(path);
-        name.starts_with("bios-") && name.ends_with(".bin")
+        let kept = ["bios-", "titles-"].iter().any(|kind| name.starts_with(kind));
+        kept && name.ends_with(".bin")
     });
     for path in bios {
         let kept = run.bios().join(file_name(&path));
@@ -639,6 +689,44 @@ mod tests {
         let merged = merged_requests(&[build, pool, directory.join("missing.jsonl")]);
         let expected = "{\"work\":7,\"text\":\"own\"}\n{\"work\":9,\"text\":\"lent\"}\n";
         assert_eq!(merged, expected);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn the_service_gets_the_requests_and_its_translations_lie_over_the_stored_ones() {
+        let directory = scratch("service");
+        let run = options(&[directory.display().to_string()]);
+        let stage = directory.join("stage");
+        for folder in [&stage, &run.previous(), &run.bios(), &run.service().join("out")] {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        let write = |path: PathBuf, texts: &[(u32, &str)]| {
+            let texts = texts.iter().map(|&(number, text)| (number, text.to_string()));
+            std::fs::write(path, translations::file(&texts.collect())).unwrap();
+        };
+        write(run.previous().join("translations-de.bin"), &[(1, "old"), (2, "kept")]);
+        write(run.service().join("out/translations-de.bin"), &[(1, "new")]);
+        write(run.bios().join("bios-de.bin"), &[(7, "bio")]);
+        write(run.service().join("out/titles-de.bin"), &[(9, "Titel")]);
+        for name in ["titles-de.jsonl", "bios-de.jsonl", "requests-de.jsonl", "qa.md"] {
+            std::fs::write(stage.join(name), "{\"work\":1}\n").unwrap();
+        }
+
+        let ranked: Vec<String> =
+            requested(&run, &stage).into_iter().map(|r| r.file).collect();
+        assert_eq!(ranked, ["translations-de.bin", "bios-de.bin", "titles-de.bin"]);
+        hand_over(&run, &stage);
+        let queued = files(&run.service().join("requests"));
+        let queued: Vec<String> = queued.iter().map(|path| file_name(path)).collect();
+        assert_eq!(queued, ["bios-de.jsonl", "requests-de.jsonl", "titles-de.jsonl"]);
+        let read =
+            |name: &str| translations::Translations::load(&stage.join(name)).sorted();
+        let text = |pairs: &[(u32, &str)]| -> Vec<(u32, String)> {
+            pairs.iter().map(|&(number, text)| (number, text.to_string())).collect()
+        };
+        assert_eq!(read("translations-de.bin"), text(&[(1, "new"), (2, "kept")]));
+        assert_eq!(read("bios-de.bin"), text(&[(7, "bio")]));
+        assert_eq!(read("titles-de.bin"), text(&[(9, "Titel")]));
         std::fs::remove_dir_all(directory).unwrap();
     }
 

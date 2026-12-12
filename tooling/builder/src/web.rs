@@ -12,7 +12,7 @@ use crate::translations::{Request, Translations, write_requests};
 use crate::works::Works;
 use sha2::{Digest, Sha256};
 use std::borrow::Cow;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io::{Read, Write};
 use std::ops::Range;
 use std::path::Path;
@@ -28,6 +28,7 @@ const COVER_ISBNS: usize = 3;
 const STAT_BYTES: usize = 10;
 const FORM_WEIGHT: f64 = 0.25;
 const CHUNK_BYTES: usize = 1 << 20;
+const TITLE_REQUESTS: usize = 5000;
 const USAGE: &str = "usage: builder web <release dir> <output file> [--bios <dir>]";
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -59,7 +60,17 @@ pub struct Site {
     pub extras: Option<Sidecar>,
     pub people: Option<Sidecar>,
     pub bios: Option<Sidecar>,
+    pub titles: Option<Sidecar>,
     pub index: Index,
+}
+
+/// A work a language could show under a translated title: its unified number, the
+/// catalogue holding it and its number and score there.
+struct Untitled {
+    unified: u32,
+    source: usize,
+    work: u32,
+    score: f64,
 }
 
 fn parallel<T: Sync, R: Send>(
@@ -448,6 +459,7 @@ impl Site {
             extras: sidecar("extras.bin", EXTRAS),
             people: sidecar("people.bin", PEOPLE),
             bios: None,
+            titles: None,
         })
     }
 
@@ -470,6 +482,7 @@ impl Site {
             extras: sidecar("extras", EXTRAS),
             people: sidecar("people", PEOPLE),
             bios: sidecar("bios", BIOS),
+            titles: sidecar("titles", BIOS),
             index: Index {
                 authors: decoded_authors(file.bytes("authors")),
                 isbns: codes.iter().map(|code| pairs(section(code, "isbns"))).collect(),
@@ -556,8 +569,9 @@ impl Site {
         let codes = self.codes();
         let profiles = self.profiles(&self.people());
         parallel(&codes, |language, code| {
-            let stored =
-                previous.map(|directory| bios_in(directory, code)).unwrap_or_default();
+            let stored = previous
+                .map(|directory| texts_in(directory, "bios", code))
+                .unwrap_or_default();
             let mut wanted: Vec<(f64, Request)> = profiles
                 .iter()
                 .filter(|(author, _)| stored.get(**author).is_none())
@@ -572,6 +586,98 @@ impl Site {
         })
     }
 
+    /// Per author the works their pages show, by crediting catalogue.
+    fn shelves(&self) -> HashMap<u32, Vec<(usize, Vec<u32>)>> {
+        let aliases: HashMap<u32, u32> = self.works.authors.iter().copied().collect();
+        let mut shelves: HashMap<u32, Vec<(usize, Vec<u32>)>> = HashMap::new();
+        for entry in &self.index.authors {
+            let author = *aliases.get(&entry.number).unwrap_or(&entry.number);
+            let (language, segment) = (entry.language as usize, entry.segment as usize);
+            let catalogue = &self.catalogues[language];
+            let record = catalogue.segments[segment].author(entry.slot);
+            let works = catalogue.visible_works(segment, &record.works);
+            shelves.entry(author).or_default().push((language, works));
+        }
+        shelves
+    }
+
+    /// Whether the Wikidata labels of `untitled` name it in `code`.
+    fn labelled(&self, untitled: &Untitled, code: &str) -> bool {
+        let source = &self.catalogues[untitled.source].language;
+        let extras = self
+            .extras
+            .as_ref()
+            .and_then(|extras| extras.extras_of(source, untitled.work));
+        extras.is_some_and(|extras| extras.titles.iter().any(|(known, _)| known == code))
+    }
+
+    fn title_request(&self, untitled: &Untitled) -> Option<Request> {
+        let catalogue = &self.catalogues[untitled.source];
+        let book = catalogue.book(untitled.work)?;
+        let source = SOURCE_LANGUAGES.iter().find(|&&code| code == catalogue.language);
+        Some(Request {
+            work: untitled.unified,
+            title: String::new(),
+            source_title: String::new(),
+            authors: book.authors.into_iter().map(|author| author.name).collect(),
+            source_language: source.copied(),
+            text: book.title,
+        })
+    }
+
+    /// Per language the titles to translate, most read first: works on the pages of
+    /// authors credited there that the language holds no edition, Wikidata label or
+    /// `previous` translation of, by unified work number.
+    pub fn title_requests(&self, previous: Option<&Path>) -> Vec<(String, Vec<Request>)> {
+        let codes = self.codes();
+        let unified = self.works.unified_ids();
+        let unified_of = |work: u32| *unified.get(&work).unwrap_or(&work);
+        let catalogues = self.catalogues.iter().enumerate();
+        let held: HashSet<(u32, usize)> = catalogues
+            .flat_map(|(language, catalogue)| {
+                catalogue.works().iter().map(move |&work| (unified_of(work), language))
+            })
+            .collect();
+        let shelves = self.shelves();
+        parallel(&codes, |language, code| {
+            let stored = previous.map(|directory| texts_in(directory, "titles", code));
+            let stored = stored.unwrap_or_default();
+            let credited = shelves
+                .values()
+                .filter(|shelf| shelf.iter().any(|(credited, _)| *credited == language));
+            let shelved = credited.flatten().filter(|(source, _)| *source != language);
+            let mut wanted: Vec<Untitled> = shelved
+                .flat_map(|(source, works)| {
+                    works.iter().map(|&work| Untitled {
+                        unified: unified_of(work),
+                        source: *source,
+                        work,
+                        score: self.catalogues[*source].score(work),
+                    })
+                })
+                .filter(|untitled| !held.contains(&(untitled.unified, language)))
+                .filter(|untitled| stored.get(untitled.unified).is_none())
+                .collect();
+            wanted.sort_by(|a, b| b.score.total_cmp(&a.score).then(a.work.cmp(&b.work)));
+            let mut seen = HashSet::new();
+            wanted.retain(|untitled| seen.insert(untitled.unified));
+            let requests = wanted
+                .iter()
+                .filter(|untitled| !self.labelled(untitled, code))
+                .filter_map(|untitled| self.title_request(untitled))
+                .take(TITLE_REQUESTS)
+                .collect();
+            (code.to_string(), requests)
+        })
+    }
+
+    /// Per language the machine-translated titles stored in `directory`.
+    fn translated_titles(&self, directory: &Path) -> Vec<(String, Vec<(u32, String)>)> {
+        let codes = self.codes();
+        let stored = codes.iter().map(|code| (code, texts_in(directory, "titles", code)));
+        stored.map(|(code, titles)| (code.to_string(), titles.sorted())).collect()
+    }
+
     /// Per language the stored translations of bios still written in another language,
     /// for authors credited there, by author number.
     fn translated_bios(
@@ -581,7 +687,7 @@ impl Site {
     ) -> Vec<(String, Vec<(u32, String)>)> {
         let codes = self.codes();
         parallel(&codes, |language, code| {
-            let stored = bios_in(directory, code);
+            let stored = texts_in(directory, "bios", code);
             let fits = |text: &&str| {
                 detect_language(text).is_none_or(|found| SOURCE_LANGUAGES[found] == *code)
             };
@@ -597,11 +703,13 @@ impl Site {
         let people = self.people();
         let profiles = self.profiles(&people);
         let persons: Vec<Person> = people.into_values().collect();
+        let titles = texts_file(&self.month, self.translated_titles(bios));
         let bios = texts_file(&self.month, self.translated_bios(&profiles, bios));
         let mut sections: Vec<(String, Cow<[u8]>)> = vec![
             ("works".to_string(), self.works.encode().into()),
             ("people".to_string(), people_file(&self.month, "all", &persons).into()),
             ("bios".to_string(), bios.into()),
+            ("titles".to_string(), titles.into()),
             ("authors".to_string(), encoded_authors(&self.index.authors).into()),
         ];
         if let Some(extras) = &self.extras {
@@ -694,8 +802,8 @@ fn header(sections: &[(String, Cow<[u8]>)]) -> Vec<u8> {
     header
 }
 
-fn bios_in(directory: &Path, code: &str) -> Translations {
-    Translations::load(&directory.join(format!("bios-{code}.bin")))
+fn texts_in(directory: &Path, kind: &str, code: &str) -> Translations {
+    Translations::load(&directory.join(format!("{kind}-{code}.bin")))
 }
 
 /// Writes `<output stem>.json` for the release and, when `output` is larger than
@@ -748,8 +856,8 @@ pub fn build(release: &Path, output: &Path, bios: &Path) -> Result<(), String> {
     write_index(output, &site.month, PART_BYTES)
 }
 
-/// Writes `bios-<language>.jsonl` for `translate.py`, leaving out the authors whose
-/// bio `previous` (`bios-<language>.bin`) already holds.
+/// Writes `bios-<language>.jsonl` and `titles-<language>.jsonl` for `translate.py`,
+/// leaving out what `previous` (`bios-` and `titles-<language>.bin`) already holds.
 pub fn requests(
     release: &Path,
     output: &Path,
@@ -760,6 +868,9 @@ pub fn requests(
         .map_err(|error| format!("{}: {error}", output.display()))?;
     for (code, requests) in site.bio_requests(previous) {
         write_requests(&output.join(format!("bios-{code}.jsonl")), &requests);
+    }
+    for (code, requests) in site.title_requests(previous) {
+        write_requests(&output.join(format!("titles-{code}.jsonl")), &requests);
     }
     Ok(())
 }
@@ -928,10 +1039,14 @@ mod tests {
         directory
     }
 
+    fn write_texts(directory: &Path, name: &str, texts: &[(u32, &str)]) {
+        let texts = texts.iter().map(|&(number, text)| (number, text.to_string()));
+        let path = directory.join(format!("{name}.bin"));
+        std::fs::write(path, translations::file(&texts.collect())).unwrap();
+    }
+
     fn write_bios(directory: &Path, code: &str, bios: &[(u32, &str)]) {
-        let bios = bios.iter().map(|&(author, text)| (author, text.to_string()));
-        let path = directory.join(format!("bios-{code}.bin"));
-        std::fs::write(path, translations::file(&bios.collect())).unwrap();
+        write_texts(directory, &format!("bios-{code}"), bios);
     }
 
     #[test]
@@ -1033,6 +1148,51 @@ mod tests {
         assert_eq!(bios.text_of("de", ENDE), None);
         assert_eq!(bios.text_of("en", ENDE).as_deref(), Some(ENGLISH_BIO));
         assert_eq!(bios.text_of("en", ROWLING), None);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn titles_are_requested_where_no_edition_or_label_names_the_work() {
+        let directory = release("titles");
+        let requested =
+            |site: &Site, previous: Option<&Path>| -> Vec<(String, Vec<u32>)> {
+                let found = site.title_requests(previous).into_iter();
+                found
+                    .map(|(code, found)| (code, found.iter().map(|r| r.work).collect()))
+                    .collect()
+            };
+        let site = Site::from_release(&directory).unwrap();
+        let expected =
+            [("en".to_string(), vec![23, 22]), ("de".to_string(), vec![13, 12])];
+        assert_eq!(requested(&site, None), expected);
+        let momo = &site.title_requests(None)[1].1[0];
+        assert_eq!((momo.text.as_str(), momo.source_language), ("Momo", Some("en")));
+        assert_eq!((momo.title.as_str(), momo.source_title.as_str()), ("", ""));
+        assert_eq!(momo.authors, ["Michael Ende"]);
+
+        let dune = Extras {
+            work: 12,
+            titles: vec![("de".to_string(), "Der Wüstenplanet".to_string())],
+            ..Extras::default()
+        };
+        std::fs::write(directory.join("extras.bin"), extras_file(MONTH, "en", &[dune]))
+            .unwrap();
+        write_texts(&directory, "titles-en", &[(23, "Momo")]);
+        let site = Site::from_release(&directory).unwrap();
+        let left = [("en".to_string(), vec![22]), ("de".to_string(), vec![13])];
+        assert_eq!(requested(&site, Some(&directory)), left);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn translated_titles_reach_the_database() {
+        let directory = release("database-titles");
+        write_texts(&directory, "titles-de", &[(13, "Momo, übersetzt")]);
+        let output = directory.join("books.bin");
+        build(&directory, &output, &directory).unwrap();
+        let titles = Site::open(&output).unwrap().titles.unwrap();
+        assert_eq!(titles.text_of("de", 13).as_deref(), Some("Momo, übersetzt"));
+        assert_eq!(titles.text_of("en", 13), None);
         std::fs::remove_dir_all(directory).unwrap();
     }
 

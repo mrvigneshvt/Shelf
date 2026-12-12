@@ -5,7 +5,7 @@ use flate2::read::DeflateDecoder;
 use serde::Serialize;
 use std::collections::{BTreeMap, HashMap};
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 const MAGIC: &[u8; 4] = b"SHLT";
 const VERSION: u32 = 1;
@@ -61,29 +61,44 @@ fn records(body: &[u8]) -> HashMap<u32, String> {
 }
 
 impl Translations {
+    /// The texts of a file `file` wrote, `None` for anything else.
+    pub fn parse(bytes: &[u8]) -> Option<Self> {
+        let header = bytes.get(..8)?;
+        let version = u32::from_le_bytes(header[4..].try_into().ok()?);
+        if !header.starts_with(MAGIC) || version != VERSION {
+            return None;
+        }
+        let mut body = Vec::new();
+        DeflateDecoder::new(&bytes[8..]).read_to_end(&mut body).ok()?;
+        Some(Self(records(&body)))
+    }
+
     pub fn load(path: &Path) -> Self {
         let Ok(bytes) = std::fs::read(path) else {
             return Self::default();
         };
-        let header = bytes.get(..8).unwrap_or_default();
-        let version = u32::from_le_bytes(header[4..].try_into().unwrap_or_default());
-        assert!(
-            header.starts_with(MAGIC) && version == VERSION,
-            "{}: not a version {VERSION} translation file",
-            path.display()
-        );
-        let mut body = Vec::new();
-        DeflateDecoder::new(&bytes[8..])
-            .read_to_end(&mut body)
-            .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
-        let translations = records(&body);
-        eprintln!("{}: {} translations", path.display(), translations.len());
-        Self(translations)
+        let translations = Self::parse(&bytes).unwrap_or_else(|| {
+            panic!("{}: not a version {VERSION} translation file", path.display())
+        });
+        eprintln!("{}: {} translations", path.display(), translations.0.len());
+        translations
     }
 
     pub fn get(&self, work: u32) -> Option<&str> {
         self.0.get(&work).map(String::as_str)
     }
+
+    pub fn sorted(self) -> Vec<(u32, String)> {
+        let mut texts: Vec<(u32, String)> = self.0.into_iter().collect();
+        texts.sort_unstable();
+        texts
+    }
+}
+
+/// One file of the texts of all `paths`, a later file's text winning.
+pub fn merged(paths: &[PathBuf]) -> Vec<u8> {
+    let texts = paths.iter().flat_map(|path| Translations::load(path).0);
+    file(&texts.collect())
 }
 
 /// The file `tooling/translate.py` writes: texts by ascending work or author number.
@@ -117,12 +132,15 @@ pub fn request(book: &Book, title: &str, authors: &Authors) -> Request {
     }
 }
 
+/// Writes the requests in one rename, so the translator never reads half a file.
 pub fn write_requests(path: &Path, requests: &[Request]) {
     let lines: String = requests
         .iter()
         .map(|request| serde_json::to_string(request).expect("request json") + "\n")
         .collect();
-    std::fs::write(path, lines)
+    let partial = path.with_extension("partial");
+    std::fs::write(&partial, lines)
+        .and_then(|()| std::fs::rename(&partial, path))
         .unwrap_or_else(|error| panic!("write {}: {error}", path.display()));
     eprintln!("{}: {} requests", path.display(), requests.len());
 }
