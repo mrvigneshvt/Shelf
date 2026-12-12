@@ -156,7 +156,8 @@ fn fact(line: Line) -> Option<(bool, u32, Fact)> {
     }?;
     let id: u32 = line.id.parse().ok().filter(|&id| id > 0)?;
     let value = line.value.trim().to_string();
-    if value.is_empty() || value.chars().count() > MAX_TEXT {
+    let uncounted = field == "page_count" && value == "0";
+    if value.is_empty() || value.chars().count() > MAX_TEXT || uncounted {
         return None;
     }
     let language = short(line.language)?;

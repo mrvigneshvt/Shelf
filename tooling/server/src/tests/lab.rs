@@ -177,6 +177,8 @@ fn lab_lines_are_parsed_and_junk_is_skipped() {
     assert_eq!((award.detail.as_str(), award.year), ("won", Some(1966)));
     assert_eq!(lab.author(100).len(), 15);
     assert!(crate::lab::load(&path.with_extension("missing")).is_none());
+    let uncounted = lab_line("work", 12, "page_count", "0", Default::default());
+    assert!(crate::lab::load(&lab_file(&[uncounted])).unwrap().work(12).is_empty());
     let many: Vec<String> = (0..50)
         .map(|n| lab_line("work", 12, "tag", &format!("t{n}"), Default::default()))
         .collect();

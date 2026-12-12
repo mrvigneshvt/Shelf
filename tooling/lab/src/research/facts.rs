@@ -195,6 +195,9 @@ pub fn credible(raw: &Raw, url: &str) -> bool {
     if local && (ENGLISH_ONLY.contains(&raw.field.as_str()) || raw.field == "award") {
         return false;
     }
+    if raw.field == "page_count" && raw.value == "0" {
+        return false;
+    }
     let lower = raw.value.to_lowercase();
     raw.field != "main_character"
         || !NOT_CHARACTERS.iter().any(|word| lower.contains(word))

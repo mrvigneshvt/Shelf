@@ -303,6 +303,9 @@ fn rejects_local_language_values_and_non_character_headings() {
     assert!(credible(&title, "https://lubimyczytac.pl/ksiazka/1"));
     let heading = Raw::new("main_character", "E-Text of The Jungle", "", None);
     assert!(!credible(&heading, "https://www.gradesaver.com/the-jungle"));
+    let pages = |count| Raw::new("page_count", count, "", None);
+    assert!(!credible(&pages("0"), "https://www.goodreads.com/book/show/1"));
+    assert!(credible(&pages("184"), "https://www.goodreads.com/book/show/1"));
 }
 
 #[test]
