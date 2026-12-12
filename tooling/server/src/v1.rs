@@ -77,8 +77,11 @@ struct Filter {
 
 impl Filter {
     fn is_open(&self) -> bool {
-        self.language.is_none()
-            && self.author.is_none()
+        self.language.is_none() && self.keeps_whole_catalogue()
+    }
+
+    fn keeps_whole_catalogue(&self) -> bool {
+        self.author.is_none()
             && self.tag.is_none()
             && self.years == (0, u32::MAX)
             && self.cover.is_none()
@@ -430,9 +433,14 @@ pub async fn catalogue(
     let found = blocking(&app, move |library| {
         let language =
             library.language(&code).ok_or_else(|| ApiError::not_found("Language"))?;
-        let books = ordered(library, browse(library, &filter), &sort);
+        let books: Vec<_> = browse(library, &filter).collect();
+        let total = match filter.keeps_whole_catalogue() {
+            true => library.catalogues[language].work_count() as usize,
+            false => books.len(),
+        };
+        let books = ordered(library, books.into_iter(), &sort);
         let mut body = listing(library, books, paging);
-        body["total"] = json!(library.catalogues[language].work_count());
+        body["total"] = json!(total);
         Ok(body)
     });
     Ok(reply(found.await))

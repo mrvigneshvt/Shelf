@@ -77,15 +77,19 @@ pub async fn author_works(
     let sort = sort_of(params.sort.as_deref())?;
     let id = id_of("author id", &raw)?;
     let paging = paging(&params)?;
-    let code = language_of(params.language.as_deref())?;
+    let filter = filter_of(&params)?;
     let found = blocking(&app, move |library| {
-        let wanted = code.as_deref().and_then(|code| library.language(code));
+        let wanted = filter.language.as_deref().and_then(|code| library.language(code));
         let author =
             library.author(id, wanted).ok_or_else(|| ApiError::not_found("Author"))?;
-        let total = author.works.len();
         let members = author.works.into_iter();
-        let books = members.filter_map(|member| Some((member, library.book(member)?)));
-        let mut body = listing(library, ordered(library, books, &sort), paging);
+        let books: Vec<_> = members
+            .filter_map(|member| Some((member, library.book(member)?)))
+            .filter(|(member, book)| filter.accepts(library, *member, book))
+            .collect();
+        let total = books.len();
+        let books = ordered(library, books.into_iter(), &sort);
+        let mut body = listing(library, books, paging);
         body["total"] = json!(total);
         Ok(body)
     });

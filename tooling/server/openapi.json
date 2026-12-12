@@ -705,7 +705,7 @@
           "Authors"
         ],
         "summary": "An author's works",
-        "description": "Work summaries of an author, paged; with `language`, books of that language lead and show in it.",
+        "description": "Work summaries of an author, paged; with filters, only the matching ones. `total` counts them.",
         "parameters": [
           {
             "$ref": "#/components/parameters/id"
@@ -721,6 +721,21 @@
           },
           {
             "$ref": "#/components/parameters/limit"
+          },
+          {
+            "$ref": "#/components/parameters/author"
+          },
+          {
+            "$ref": "#/components/parameters/tag"
+          },
+          {
+            "$ref": "#/components/parameters/year_from"
+          },
+          {
+            "$ref": "#/components/parameters/year_to"
+          },
+          {
+            "$ref": "#/components/parameters/cover"
           }
         ],
         "responses": {
@@ -1171,7 +1186,7 @@
           "Catalogue"
         ],
         "summary": "Popular works in a language",
-        "description": "The 2500 most read works of a catalogue, most read first or in another `sort` order; with filters, the matching ones among them (e.g. popular fantasy: `tag=fantasy`). `total` counts the whole catalogue.",
+        "description": "The 2500 most read works of a catalogue, most read first or in another `sort` order; with filters, the matching ones among them (e.g. popular fantasy: `tag=fantasy`). `total` counts the whole catalogue or, with filters, the matches among those 2500.",
         "parameters": [
           {
             "name": "language",
@@ -2110,7 +2125,7 @@
             "properties": {
               "total": {
                 "type": "integer",
-                "description": "Books of the whole author or language, ignoring filters"
+                "description": "Books on all pages of this list; the whole catalogue for an unfiltered catalogue list"
               }
             }
           }

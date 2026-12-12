@@ -181,6 +181,28 @@ async fn recommendations_and_random_books_follow_their_seeds() {
 }
 
 #[tokio::test]
+async fn totals_count_the_books_the_filters_leave() {
+    let app = app();
+    for (list, whole) in [("authors/100/works", 4), ("catalogue/en", 0)] {
+        let unfiltered = json(&app, &format!("/api/v1/{list}")).await;
+        assert!(unfiltered["total"].as_u64().unwrap() >= whole);
+        for filter in ["cover=true", "cover=false", "year_to=1998", "tag=no-such-tag"] {
+            let found = json(&app, &format!("/api/v1/{list}?{filter}&limit=50")).await;
+            assert_eq!(found["total"], ids(&found).len(), "{list} {filter}");
+            assert!(found["total"].as_u64() < unfiltered["total"].as_u64(), "{filter}");
+        }
+    }
+    let german = json(&app, "/api/v1/authors/100/works?language=de").await;
+    let books = german["results"].as_array().unwrap();
+    assert!(!books.is_empty() && books.iter().all(|book| book["language"] == "de"));
+    assert_eq!(german["total"], books.len());
+    assert!(books.len() < 4);
+    let first = json(&app, "/api/v1/authors/100/works?year_to=2010&limit=1").await;
+    let all = json(&app, "/api/v1/authors/100/works?year_to=2010").await;
+    assert_eq!(first["total"], all["total"]);
+}
+
+#[tokio::test]
 async fn authors_and_series_can_be_searched_and_listed() {
     let app = app();
     let herbert = json(&app, "/api/v1/authors?q=herbert").await;
