@@ -1782,15 +1782,34 @@ fn grouped(records: &[Record], generic: &Generic, rarity: &Rarity) -> Vec<Vec<u3
     groups
 }
 
+struct Holder {
+    source: Source,
+    volume: u16,
+    titles: HashSet<String>,
+}
+
+/// ISBNs of sets: one library prints them on unrelated titles, or two on other volumes.
+/// Libraries wording the title of one book differently do not make its ISBN shared.
 fn shared_isbns(records: &[Record]) -> HashSet<u32> {
-    let mut owners: HashMap<u32, HashSet<String>> = HashMap::new();
+    let mut holders: HashMap<u32, Holder> = HashMap::new();
     let mut shared = HashSet::new();
     for record in records {
-        let keys: HashSet<String> = record.titles().map(match_key).collect();
+        let titles: HashSet<String> = record.titles().map(match_key).collect();
         for &isbn in &record.isbns {
-            let owner = owners.entry(isbn).or_insert_with(|| keys.clone());
-            if owner.is_disjoint(&keys) {
+            let holder = holders.entry(isbn).or_insert_with(|| Holder {
+                source: record.source,
+                volume: record.volume,
+                titles: titles.clone(),
+            });
+            let same_library = holder.source == record.source;
+            let volumes = [holder.volume, record.volume];
+            let other_volume = !volumes.contains(&0) && volumes[0] != volumes[1];
+            if holder.titles.is_disjoint(&titles) && (same_library || other_volume) {
                 shared.insert(isbn);
+            }
+            if !same_library {
+                holder.source = record.source;
+                holder.titles.extend(titles.iter().cloned());
             }
         }
     }
@@ -4147,6 +4166,27 @@ mod tests {
 
     fn group_count(records: Vec<Record>) -> usize {
         Library::from_records(records).groups.len()
+    }
+
+    #[test]
+    fn libraries_wording_a_title_differently_keep_its_isbn() {
+        let held = |source: Source, title: &str, volume: u16| Record {
+            source,
+            id: source.local_id(title),
+            identifier: format!("{source:?}:{title}"),
+            language: Source::Bnf.language(),
+            isbns: vec![226_484_338],
+            volume,
+            ..shelf_record(1, title, "Rick Riordan")
+        };
+        let chalice = || held(Source::Bnf, "Le calice des dieux", 0);
+        let series = held(Source::Banq, "Percy Jackson", 0);
+        assert_eq!(group_count(vec![chalice(), series]), 1);
+        let unrelated = held(Source::Bnf, "La colère de la déesse", 0);
+        assert_eq!(group_count(vec![chalice(), unrelated]), 0);
+        let first = held(Source::Bnf, "Le voleur de foudre", 1);
+        let second = held(Source::Banq, "La mer des monstres", 2);
+        assert_eq!(group_count(vec![first, second]), 0);
     }
 
     #[test]
