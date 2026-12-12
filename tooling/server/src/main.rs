@@ -21,7 +21,7 @@ use axum::routing::get;
 use builder::libraries::is_open_library;
 use http::{NO_STORE, with_cache};
 use images::{Images, Outcome, Shape, author_url, book_sources};
-use library::{Library, Member};
+use library::Library;
 use sha2::{Digest, Sha256};
 use std::path::{Path as FilePath, PathBuf};
 use std::sync::{Arc, RwLock};
@@ -154,8 +154,7 @@ async fn book_image(
         return invalid();
     };
     let found = blocking(&app, move |library| {
-        let language = library.language(&code)?;
-        let member = Member { language, work };
+        let member = library.edition(work, &code)?;
         Some(book_sources(&library.book(member)?, &library.isbns(member)))
     });
     match found.await {

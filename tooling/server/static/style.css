@@ -494,6 +494,9 @@ table {
 
 th {
   text-align: left;
+}
+
+tr {
   border-bottom: 1px solid var(--line);
 }
 

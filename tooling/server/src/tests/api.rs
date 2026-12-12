@@ -141,17 +141,15 @@ async fn search_and_lists_take_filters() {
 async fn works_carry_links_covers_and_reading_order() {
     let app = app();
     let stone = json(&app, "/api/v1/works/10").await;
-    assert_eq!(stone["url"], "https://shlf.bid/b/10/en");
-    assert_eq!(stone["covers"]["640"], "https://shlf.bid/b/10/en/640.avif");
-    assert_eq!(stone["languages"][1]["url"], "https://shlf.bid/b/10/de");
+    assert_eq!(stone["cover"], true);
     assert_eq!(
         (stone["series"]["next"].clone(), stone["series"]["previous"].is_null()),
         (11.into(), true)
     );
     assert_eq!(stone["stats"]["readers"], 12_345);
     assert_eq!(json(&app, "/api/v1/works/11").await["series"]["previous"], 10);
-    assert!(json(&app, "/api/v1/works/12").await.get("covers").is_some());
-    assert!(json(&app, "/api/v1/works/13").await.get("covers").is_none());
+    assert!(json(&app, "/api/v1/works/12").await.get("cover").is_some());
+    assert!(json(&app, "/api/v1/works/13").await.get("cover").is_none());
     let batch = json(&app, "/api/v1/works?ids=10,5,999,12&language=de").await;
     assert_eq!(ids(&batch), [10, 10, 12]);
     assert_eq!(batch["results"][0]["language"], "de");
@@ -188,9 +186,7 @@ async fn authors_and_series_can_be_searched_and_listed() {
     let herbert = json(&app, "/api/v1/authors?q=herbert").await;
     assert_eq!(herbert["results"][0]["id"], 101);
     assert_eq!(herbert["results"][0]["works"], 1);
-    assert_eq!(herbert["results"][0]["url"], "https://shlf.bid/a/101");
-    let rowling = json(&app, "/api/v1/authors/100").await;
-    assert_eq!(rowling["url"], "https://shlf.bid/a/100");
+    assert_eq!(json(&app, "/api/v1/authors/100").await["work_count"], 4);
     let titled = json(&app, "/api/v1/authors/100/works?sort=title").await;
     assert_eq!(titled["total"], 4);
     assert_eq!(titled["results"][0]["title"], "Harry Potter and the Chamber of Secrets");
@@ -205,7 +201,7 @@ async fn authors_and_series_can_be_searched_and_listed() {
     assert_eq!(found["results"][0]["id"], 10);
     let series = json(&app, "/api/v1/series/10").await;
     assert_eq!(series["works"][0]["title"], "Harry Potter and the Philosopher's Stone");
-    assert_eq!(series["url"], "https://shlf.bid/series/10/en");
+    assert_eq!(series["works"][1]["position"], 2);
     let german = json(&app, "/api/v1/series/10?language=de").await;
     assert_eq!(german["name"], "Harry-Potter-Reihe");
 }
@@ -214,7 +210,7 @@ async fn authors_and_series_can_be_searched_and_listed() {
 async fn isbns_are_checked_converted_and_looked_up_in_batches() {
     let app = app();
     let stone = json(&app, &format!("/api/v1/isbn/{STONE_ISBN}")).await;
-    assert_eq!(stone["isbn10"], "0747532699");
+    assert_eq!(stone["isbn"], STONE_ISBN);
     assert_eq!(stone["book"]["title"], "Harry Potter and the Philosopher's Stone");
     let checked = json(&app, "/api/v1/isbn/0-306-40615-2/check").await;
     assert_eq!(checked["valid"], true);
@@ -225,7 +221,7 @@ async fn isbns_are_checked_converted_and_looked_up_in_batches() {
     let wrong = json(&app, "/api/v1/isbn/9780306406158/check").await;
     assert_eq!((wrong["valid"].clone(), wrong.get("isbn13")), (false.into(), None));
     let batch = json(&app, "/api/v1/isbn?isbns=0747532699,9780306406157,abc").await;
-    assert_eq!(batch["results"][0]["work"], 10);
+    assert_eq!(batch["results"][0]["book"]["id"], 10);
     assert_eq!(batch["missing"], serde_json::json!(["9780306406157"]));
     assert_eq!(batch["invalid"], serde_json::json!(["abc"]));
 }
@@ -238,7 +234,7 @@ async fn tags_list_each_catalogue() {
     assert_eq!(tags["tags"][0]["works"], 5);
     let all = tags["tags"].as_array().unwrap();
     assert!(all.iter().any(|tag| tag["slug"] == "fantasy" && tag["works"] == 3));
-    assert_eq!(json(&app, "/api/v1/tags").await["language"], "en");
+    assert_eq!(json(&app, "/api/v1/tags").await, tags);
     assert_eq!(
         json(&app, "/api/v1/tags?language=xx").await["error"]["code"],
         "invalid_parameter"
@@ -247,4 +243,89 @@ async fn tags_list_each_catalogue() {
         json(&app, "/api/v1/tags?language=fr").await["error"]["code"],
         "not_found"
     );
+}
+
+#[tokio::test]
+async fn browsing_lists_every_work_once() {
+    let browsed = ids(&json(&app(), "/api/v1/search?tag=fantasy").await);
+    let unique: std::collections::HashSet<_> = browsed.iter().collect();
+    assert_eq!(unique.len(), browsed.len(), "{browsed:?}");
+}
+
+#[tokio::test]
+async fn old_ids_keep_the_request_they_came_with() {
+    let app = app();
+    let (status, target) = redirect(&app, "/api/v1/similar/9?language=en&limit=1").await;
+    assert_eq!(status, StatusCode::MOVED_PERMANENTLY);
+    assert_eq!(target, "/api/v1/similar/12?language=en&limit=1");
+    let (status, target) = redirect(&app, "/api/v1/series/5?language=de").await;
+    assert_eq!(status, StatusCode::MOVED_PERMANENTLY);
+    assert_eq!(target, "/api/v1/series/10?language=de");
+}
+
+#[tokio::test]
+async fn names_are_searched_in_one_language() {
+    let app = app();
+    let german = json(&app, "/api/v1/series?q=harry&language=de").await;
+    assert_eq!(german["results"][0]["name"], "Harry-Potter-Reihe");
+    let suggested = json(&app, "/api/v1/suggest?q=harry&language=de").await;
+    let suggestions = suggested["suggestions"].as_array().unwrap();
+    let works: Vec<_> = suggestions.iter().filter(|s| s["kind"] == "work").collect();
+    assert!(!works.is_empty() && works.iter().all(|work| work["language"] == "de"));
+    assert_eq!(works[0]["id"], 10);
+    let invalid = json(&app, "/api/v1/suggest?q=harry&language=xx").await;
+    assert_eq!(invalid["error"]["code"], "invalid_parameter");
+}
+
+#[tokio::test]
+async fn editions_name_their_binding() {
+    let stone = json(&app(), "/api/v1/works/10").await;
+    assert_eq!(stone["editions"][0]["formats"], serde_json::json!(["hardcover"]));
+}
+
+#[tokio::test]
+async fn every_listed_book_carries_its_ratings() {
+    let app = app();
+    let found = json(&app, "/api/v1/search?q=harry&limit=1").await;
+    let expected = serde_json::json!(
+        {"readers": 12345, "ratings": 1500, "rating": 4.45, "editions": 34}
+    );
+    assert_eq!(found["results"][0]["stats"], expected);
+    assert!(json(&app, "/api/v1/works/12").await.get("stats").is_none());
+}
+
+#[tokio::test]
+async fn catalogues_can_be_sorted() {
+    let app = app();
+    let sorted = async |sort: &str| {
+        ids(&json(&app, &format!("/api/v1/catalogue/en?sort={sort}&limit=2")).await)
+    };
+    assert_eq!(sorted("popular").await, [10, 12]);
+    assert_eq!(sorted("title").await, [12, 13]);
+    assert_eq!(sorted("year").await, [12, 10]);
+    assert_eq!(sorted("newest").await, [10, 12]);
+    assert_eq!(sorted("rating").await[0], 10);
+    let invalid = json(&app, "/api/v1/catalogue/en?sort=size").await;
+    assert_eq!(invalid["error"]["code"], "invalid_parameter");
+}
+
+#[tokio::test]
+async fn long_lists_are_bounded_by_their_last_book() {
+    let app = app();
+    let long = json(&app, "/api/v1/catalogue/en?limit=250&page=10").await;
+    assert_eq!(long["results"], serde_json::json!([]));
+    for invalid in ["limit=251", "limit=250&page=11", "limit=0", "page=51"] {
+        let found = json(&app, &format!("/api/v1/catalogue/en?{invalid}")).await;
+        assert_eq!(found["error"]["code"], "invalid_parameter", "{invalid}");
+    }
+}
+
+#[test]
+fn covers_answer_to_the_shared_work_id() {
+    let library = Library::open(database()).unwrap();
+    for id in [10, GERMAN_STONE] {
+        let member = library.edition(id, "de").unwrap();
+        assert_eq!((member.work, library.code(member)), (GERMAN_STONE, "de"));
+    }
+    assert!(library.edition(10, "xx").is_none());
 }

@@ -303,7 +303,7 @@ fn book_view(
     let editions = extras.editions.iter().map(|edition| EditionRow {
         year: edition.year,
         publisher: edition.publisher.clone(),
-        format: format_names(edition.format),
+        format: format_names(edition.format).collect::<Vec<_>>().join(", "),
         language: edition_language(&edition.language),
         price: edition.price.clone(),
         isbn: edition.isbn.clone(),

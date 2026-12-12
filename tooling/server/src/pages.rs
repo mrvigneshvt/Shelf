@@ -694,10 +694,8 @@ fn series_link(library: &Library, series: &Series, code: Option<&str>) -> String
         .map_or_else(String::new, |id| format!("/series/{id}{suffix}"))
 }
 
-fn format_names(format: u8) -> String {
-    let names =
-        FORMATS.iter().filter(|(bit, _)| format & bit != 0).map(|(_, name)| *name);
-    names.collect::<Vec<_>>().join(", ")
+pub fn format_names(format: u8) -> impl Iterator<Item = &'static str> {
+    FORMATS.iter().filter(move |(bit, _)| format & bit != 0).map(|(_, name)| *name)
 }
 
 fn edition_language(code: &str) -> &'static str {
@@ -767,7 +765,7 @@ fn opens_series(library: &Library, member: Member) -> bool {
     facts.is_some_and(|facts| facts.position == 1)
 }
 
-fn rating_rank(library: &Library, member: Member) -> Option<u32> {
+pub fn rating_rank(library: &Library, member: Member) -> Option<u32> {
     let found = library.popularity(member).filter(|found| found.ratings >= WELL_RATED)?;
     Some((found.rating * 100.0) as u32)
 }

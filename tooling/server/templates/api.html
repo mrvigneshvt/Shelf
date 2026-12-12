@@ -5,11 +5,11 @@
 <script type=application/ld+json>{"@context":"https://schema.org","@type":"WebAPI","description":"Free book API without API key: search books, authors, series, ISBNs, covers and similar books as JSON.","documentation":"https://shlf.bid/docs","isAccessibleForFree":true,"name":"Shelf Book API","provider":{"@type":"Organization","name":"Shelf","url":"https://shlf.bid/"},"url":"https://shlf.bid/api"}</script>{% endblock %}
 {% block body %}<main><h1>Free Book API</h1>
 <p>Search {{ works }} books and {{ authors }} authors in {{ languages }} languages with one open JSON API. No API key, no sign-up, no paid tier, usable straight from the browser. Titles, authors, series in reading order, ISBNs, editions, descriptions, tags, covers and similar books come from Open Library, Wikidata and national libraries.</p>
-<p><a href=/docs>API reference</a> · <a href=/openapi.json>OpenAPI spec</a></p>
-<h2>Endpoints</h2><p>Every request is a plain <code>GET</code>, answers are JSON, and browsers may call it from any site (CORS). Each book, author and series carries its cover links and its page on shlf.bid.</p><div class=scroll><table><tr><th>Request<th>Answer</tr>
-<tr><td><code>GET /api/v1/search?q=dune</code><td>Search books by title, author or ISBN, with filters: <code>language</code>, <code>author</code>, <code>tag</code>, <code>year_from</code>, <code>year_to</code>, <code>cover</code>, paging</tr>
-<tr><td><code>GET /api/v1/suggest?q=harry</code><td>Autocomplete for books and authors</tr>
-<tr><td><code>GET /api/v1/works/{id}</code><td>A book: authors, year, description, genres, series with previous and next, ratings, editions, ISBNs, other languages, bookstore links with recent prices</tr>
+<p><a href=/docs>API reference</a> · <a href=/openapi.json>OpenAPI spec</a> · <a href=#python>Python library</a></p>
+<h2>Endpoints</h2><p>Every request is a plain <code>GET</code>, answers are JSON, and browsers may call it from any site (CORS). Fields without a value are left out.</p><div class=scroll><table><tr><th>Request<th>Answer</tr>
+<tr><td><code>GET /api/v1/search?q=dune</code><td>Search books by title, author or ISBN, with filters: <code>language</code>, <code>author</code>, <code>tag</code>, <code>year_from</code>, <code>year_to</code>, <code>cover</code>, and up to 250 books per page</tr>
+<tr><td><code>GET /api/v1/suggest?q=harry</code><td>Autocomplete for books and authors, in one <code>language</code> if you like</tr>
+<tr><td><code>GET /api/v1/works/{id}</code><td>A book: authors, year, description, genres, series with previous and next, ratings, editions, ISBNs, other languages, page count, characters, awards, adaptations, bookstore links with recent prices</tr>
 <tr><td><code>GET /api/v1/works?ids=1,2,3</code><td>Up to 50 books in one request</tr>
 <tr><td><code>GET /api/v1/isbn/{isbn}</code><td>The book behind an ISBN-10 or ISBN-13</tr>
 <tr><td><code>GET /api/v1/isbn?isbns=…</code><td>Up to 50 ISBNs in one request</tr>
@@ -18,11 +18,11 @@
 <tr><td><code>GET /api/v1/series/{id}</code><td>Every book of a series in reading order</tr>
 <tr><td><code>GET /api/v1/authors?q=tolkien</code><td>Find an author</tr>
 <tr><td><code>GET /api/v1/authors/{id}</code><td>An author with dates, bio, photo and other names</tr>
-<tr><td><code>GET /api/v1/authors/{id}/works?sort=year</code><td>All books of an author by popularity, year or title</tr>
+<tr><td><code>GET /api/v1/authors/{id}/works?sort=year</code><td>All books of an author by popularity, year, title or rating</tr>
 <tr><td><code>GET /api/v1/similar/{id}</code><td>Books like this one</tr>
 <tr><td><code>GET /api/v1/recommend?ids=1,2,3</code><td>Recommendations from up to 10 books someone liked</tr>
 <tr><td><code>GET /api/v1/random?tag=fantasy</code><td>A random popular book, with the same filters as search</tr>
-<tr><td><code>GET /api/v1/catalogue/{language}?tag=fantasy</code><td>Most read books of a language, by genre, author or year</tr>
+<tr><td><code>GET /api/v1/catalogue/{language}?tag=fantasy&amp;sort=rating</code><td>Most read books of a language, by genre, author or year, in any order</tr>
 <tr><td><code>GET /api/v1/tags</code><td>Every genre and subject with book counts</tr>
 <tr><td><code>GET /api/v1/languages</code><td>Every catalogue language</tr>
 <tr><td><code>GET /b/{id}/{language}/{160,320,640}.avif</code><td>Book cover</tr>
@@ -33,9 +33,28 @@ curl "https://shlf.bid/api/v1/recommend?ids=82563,27482"
 curl https://shlf.bid/api/v1/works/82563</code></pre>
 <pre><code>{"id": 82563, "language": "en", "title": "Harry Potter and the Philosopher's Stone",
  "authors": [{"id": 23919, "name": "J. K. Rowling"}], "year": 1997,
- "cover": "/b/82563/en/320.avif", "url": "https://shlf.bid/b/82563/en",
- "series": {"name": "Harry Potter", "position": 1},
+ "cover": true,
+ "stats": {"readers": 25228, "ratings": 1092, "rating": 4.2, "editions": 255},
+ "series": {"id": 82563, "name": "Harry Potter", "position": 1, "next": 82537},
  "tags": [{"slug": "fantasy", "label": "Fantasy"}]}</code></pre>
+<p>Links follow from the ids: this book's page is <code>https://shlf.bid/b/82563/en</code>, its author's <code>https://shlf.bid/a/23919</code>. With <code>cover</code>, add <code>/160.avif</code>, <code>/320.avif</code> or <code>/640.avif</code> to the page of the book.</p>
+<h2 id=python>Python library</h2>
+<p><a href=https://pypi.org/project/bookinfo/><code>bookinfo</code></a> is the official Python client: one function per endpoint, typed results, automatic retries and no dependencies. Python 3.10 or newer.</p>
+<pre><code>pip install bookinfo</code></pre>
+<pre><code>import bookinfo
+
+book = bookinfo.isbn("978-0-7475-3269-9")
+print(book.title, book.year)  # Harry Potter and the Philosopher's Stone 1997
+
+for book in bookinfo.search("dune", tag="science-fiction", year_to=1970):
+    print(book.title, bookinfo.cover_url(book, width=640))
+
+work = bookinfo.work(82563, language="de")
+print(work.series.name, work.series.position, work.stats.rating)
+
+for book in bookinfo.catalogue("en", tag="fantasy", sort="rating", limit=100):
+    print(book.title, book.year)</code></pre>
+<p>Unknown ids, wrong parameters and outages raise <code>BookInfoError</code> with a <code>status</code>, <code>code</code> and <code>message</code>. Guide and source: <a href=https://github.com/tn3w/bookinfo>github.com/tn3w/bookinfo</a>.</p>
 <h2>Compared with other book APIs</h2><div class=scroll><table><tr><th>API<th>API key<th>Price<th>Series in order<th>Covers<th>Languages</tr>
 <tr><th scope=row>Shelf<td>None<td>Free<td>Yes<td>Yes<td>{{ languages }} catalogues</tr>
 <tr><th scope=row>Google Books<td>For most use<td>Free with quota<td>No<td>Yes<td>Many</tr>

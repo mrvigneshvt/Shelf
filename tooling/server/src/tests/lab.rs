@@ -21,7 +21,7 @@ fn lab_file(lines: &[String]) -> PathBuf {
     path
 }
 
-fn lab_fixture() -> Vec<String> {
+pub fn lab_fixture() -> Vec<String> {
     let none = serde_json::Value::Null;
     vec![
         "not json".to_string(),
@@ -158,7 +158,7 @@ fn lab_fixture() -> Vec<String> {
     ]
 }
 
-fn app_with_lab(lines: &[String]) -> (Router, Arc<App>) {
+pub fn app_with_lab(lines: &[String]) -> (Router, Arc<App>) {
     let library = Library::open(release()).expect("fixture");
     let app = Arc::new(App::new(Some(library), Images::new(scratch("images"))));
     app.replace_lab(crate::lab::load(&lab_file(lines)).unwrap());
@@ -346,6 +346,12 @@ async fn lab_facts_merge_into_api_fields() {
     );
     assert_eq!(dune["settings"][0], "Arrakis");
     assert_eq!(dune["original_language"], "en");
+    assert_eq!(
+        (dune["pages"].clone(), dune["audience"].as_str()),
+        (412.into(), Some("adult"))
+    );
+    let stone = json(&app, "/api/v1/works/10").await;
+    assert_eq!(stone["related"][0]["relation"], "sequel");
     assert!(dune["translators"].as_array().unwrap().contains(&"Hans Schmid".into()));
     assert!(dune["titles"].as_array().unwrap().iter().any(|t| t["language"] == "de"));
     assert_eq!(dune["links"][0]["label"], "Goodreads");

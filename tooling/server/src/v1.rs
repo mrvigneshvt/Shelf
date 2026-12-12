@@ -1,34 +1,39 @@
 use crate::http::{ApiError, NO_STORE, with_cache};
-use crate::images::{Shape, cover_url, isbn10};
+use crate::images::{cover_url, isbn10};
 use crate::lab::{self, Fact};
 use crate::library::{Choice, Library, Member, isbn_key, language_name};
 use crate::pages::{
-    COVER, MAX_PAGE, PHOTO, RANDOM_DEPTH, cover_path, extend, hit_member, is_named,
-    moved, photo_path,
+    MAX_PAGE, PHOTO, RANDOM_DEPTH, extend, format_names, hit_member, is_named, moved,
+    photo_path, rating_rank,
 };
 use crate::translated::Translated;
 use crate::{App, blocking, number};
 use axum::Json;
-use axum::extract::{Path, Query, State};
+use axum::extract::{Path, Query, RawQuery, State};
 use axum::response::{IntoResponse, Response};
 use builder::reader::{Book, isbn_of};
 use builder::search::{Hit, tokenize};
 use builder::sidecar::{Edition, Extras};
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::borrow::Borrow;
+use std::cmp::Reverse;
+use std::collections::{HashMap, HashSet};
 use std::hash::BuildHasher;
 use std::sync::Arc;
 
 mod authors;
 mod isbn;
+mod works;
 
 pub use authors::*;
 pub use isbn::*;
+pub use works::*;
 
-const SITE: &str = "https://shlf.bid";
 const DEFAULT_LIMIT: usize = 20;
-const MAX_LIMIT: usize = 50;
+const MAX_LIMIT: usize = 250;
+const MAX_SIMILAR: usize = 50;
+const MAX_BOOKS: usize = 2500;
 const MAX_IDS: usize = 50;
 const MAX_SEEDS: usize = 10;
 const SUGGEST_WORKS: usize = 6;
@@ -40,6 +45,8 @@ const NAME_LIMIT: usize = 5;
 const MAX_NAMES: usize = 20;
 const RANK_DAMPING: f64 = 10.0;
 const RANDOM_TRIES: usize = 200;
+const RARE_MATCHES: usize = 50;
+const SORTS: [&str; 5] = ["popular", "year", "newest", "title", "rating"];
 
 type Shared = State<Arc<App>>;
 
@@ -77,20 +84,21 @@ impl Filter {
             && self.cover.is_none()
     }
 
+    fn tagged(&self, library: &Library, member: Member, tags: &[u8]) -> bool {
+        self.tag.as_deref().is_none_or(|slug| library.has_tag(member, tags, slug))
+    }
+
     fn accepts(&self, library: &Library, member: Member, book: &Book) -> bool {
-        let author = |wanted: u32| {
+        let written_by = |wanted: u32| {
             book.authors.iter().any(|author| library.author_of(author.number) == wanted)
-        };
-        let tagged = |slug: &str| {
-            library.tags(member, book).iter().any(|(known, _)| known == slug)
         };
         let dated = self.years == (0, u32::MAX)
             || book.year > 0 && (self.years.0..=self.years.1).contains(&book.year);
-        self.language.as_deref().is_none_or(|code| library.code(member) == code)
-            && self.author.is_none_or(author)
-            && self.tag.as_deref().is_none_or(tagged)
-            && dated
+        dated
+            && self.language.as_deref().is_none_or(|code| library.code(member) == code)
+            && self.author.is_none_or(written_by)
             && self.cover.is_none_or(|wanted| cover_url(book).is_some() == wanted)
+            && self.tagged(library, member, &book.tags)
     }
 }
 
@@ -118,6 +126,9 @@ fn bounded(
 fn paging(params: &Params) -> Result<(usize, usize), ApiError> {
     let page = bounded("page", params.page.as_deref(), 1, MAX_PAGE)?;
     let limit = bounded("limit", params.limit.as_deref(), DEFAULT_LIMIT, MAX_LIMIT)?;
+    if page * limit > MAX_BOOKS {
+        return Err(ApiError::invalid(format!("page * limit must be 1-{MAX_BOOKS}")));
+    }
     Ok((page, limit))
 }
 
@@ -155,6 +166,17 @@ fn filter_of(params: &Params) -> Result<Filter, ApiError> {
     })
 }
 
+fn sort_of(raw: Option<&str>) -> Result<String, ApiError> {
+    let sort = raw.unwrap_or("popular");
+    if !SORTS.contains(&sort) {
+        return Err(ApiError::invalid(format!(
+            "sort must be one of {}",
+            SORTS.join(", ")
+        )));
+    }
+    Ok(sort.to_string())
+}
+
 fn list_of(name: &str, raw: Option<&str>) -> Result<Vec<String>, ApiError> {
     let items: Vec<String> = raw
         .unwrap_or_default()
@@ -173,72 +195,61 @@ fn ids_of(raw: Option<&str>) -> Result<Vec<u32>, ApiError> {
     list_of("ids", raw)?.iter().map(|id| id_of("ids", id)).collect()
 }
 
-fn strip(value: Value) -> Value {
-    let filled = |value: &Value| !value.is_null() && value.as_str() != Some("");
-    match value {
-        Value::Object(map) => map
-            .into_iter()
-            .filter(|(_, value)| filled(value))
-            .map(|(key, value)| (key, strip(value)))
-            .collect(),
-        Value::Array(items) => items.into_iter().map(strip).collect(),
-        other => other,
+fn strip(mut value: Value) -> Value {
+    if let Value::Object(fields) = &mut value {
+        fields.retain(|_, field| !field.is_null() && field.as_str() != Some(""));
     }
+    value
 }
 
-fn compact(body: impl Serialize) -> Response {
-    Json(serde_json::to_value(body).map(strip).unwrap_or_default()).into_response()
-}
-
-fn reply<T: Serialize>(result: Option<Result<T, ApiError>>) -> Response {
+fn reply(result: Option<Result<Value, ApiError>>) -> Response {
     match result {
-        Some(Ok(body)) => compact(body),
+        Some(Ok(body)) => Json(body).into_response(),
         Some(Err(error)) => error.into_response(),
         None => ApiError::unavailable().into_response(),
     }
 }
 
-fn work_url(id: u32, code: &str) -> String {
-    format!("{SITE}/b/{id}/{code}")
+fn loaded(found: Option<Response>) -> Response {
+    found.unwrap_or_else(|| ApiError::unavailable().into_response())
 }
 
-fn images(
-    path: Option<String>,
-    shape: Shape,
-    width: u32,
-) -> Option<BTreeMap<u32, String>> {
-    let path = path?;
-    let prefix = path.strip_suffix(&format!("{width}.avif"))?;
-    let urls =
-        shape.widths().iter().map(|&each| (each, format!("{SITE}{prefix}{each}.avif")));
-    Some(urls.collect())
+fn elsewhere(choice: Choice, what: &str, path: &str, query: Option<&str>) -> Response {
+    let Choice::Moved(to) = choice else {
+        return ApiError::not_found(what).into_response();
+    };
+    let query = query.map(|query| format!("?{query}")).unwrap_or_default();
+    moved(format!("/api/v1/{path}/{to}{query}"))
 }
 
 fn objects(pairs: &[(String, String)], [first, second]: [&str; 2]) -> Vec<Value> {
     pairs.iter().map(|(one, two)| json!({ first: one, second: two })).collect()
 }
 
-fn present<T>(items: Vec<T>) -> Option<Vec<T>> {
-    (!items.is_empty()).then_some(items)
+fn stats(library: &Library, member: Member) -> Option<Value> {
+    let found = library.popularity(member).filter(|found| found.readers > 0)?;
+    let rating = (found.rating * 100.0).round() / 100.0;
+    Some(strip(json!({
+        "readers": found.readers,
+        "ratings": found.ratings,
+        "rating": (found.ratings > 0).then_some(rating),
+        "editions": found.editions,
+    })))
 }
 
 fn summary(library: &Library, member: Member, book: &Book) -> Value {
-    let id = library.unified_of(member.work);
-    let code = library.code(member);
-    let cover = cover_path(book, COVER);
     let authors = book.authors.iter();
     let authors = authors.map(|author| json!({"id": author.number, "name": author.name}));
-    json!({
-        "id": id,
-        "language": code,
+    strip(json!({
+        "id": library.unified_of(member.work),
+        "language": library.code(member),
         "title": book.title,
         "subtitle": book.subtitle,
         "authors": authors.collect::<Vec<_>>(),
         "year": (book.year > 0).then_some(book.year),
-        "covers": images(cover.clone(), Shape::Book, COVER),
-        "cover": cover,
-        "url": work_url(id, code),
-    })
+        "cover": cover_url(book).map(|_| true),
+        "stats": stats(library, member),
+    }))
 }
 
 fn summary_of(library: &Library, member: Member) -> Option<Value> {
@@ -249,198 +260,38 @@ fn summaries(library: &Library, members: &[Member]) -> Vec<Value> {
     members.iter().filter_map(|&member| summary_of(library, member)).collect()
 }
 
-fn page_of<T>(
-    items: impl Iterator<Item = T>,
-    page: usize,
-    limit: usize,
-) -> (Vec<T>, bool) {
-    let mut shown: Vec<T> = items.skip((page - 1) * limit).take(limit + 1).collect();
+fn listing<B: Borrow<Book>>(
+    library: &Library,
+    books: impl Iterator<Item = (Member, B)>,
+    (page, limit): (usize, usize),
+) -> Value {
+    let mut shown: Vec<_> = books.skip((page - 1) * limit).take(limit + 1).collect();
     let more = shown.len() > limit;
     shown.truncate(limit);
-    (shown, more)
+    let results = shown.iter();
+    let results = results.map(|(member, book)| summary(library, *member, book.borrow()));
+    json!({ "more": more, "results": results.collect::<Vec<_>>() })
 }
 
-fn series_ref(library: &Library, member: Member) -> Option<Value> {
-    let series = library.series(member)?;
-    let index = series.positions.iter().position(|&at| at == series.position);
-    let neighbour = |offset: isize| {
-        let at = index?.checked_add_signed(offset)?;
-        series.members.get(at).map(|other| library.unified_of(other.work))
-    };
-    Some(json!({
-        "id": series.first,
-        "position": series.position,
-        "previous": neighbour(-1),
-        "next": neighbour(1),
-        "name": series.name,
-    }))
-}
-
-fn awards(facts: &[Fact]) -> Vec<Value> {
-    let found = lab::all(facts, "award");
-    let award = |fact: &Fact| {
-        let (name, result, year) = (&fact.value, &fact.detail, fact.year);
-        json!({"name": name, "result": result, "year": year})
-    };
-    found.map(award).collect()
-}
-
-fn link_refs(facts: &[Fact]) -> Vec<Value> {
-    objects(&lab::links(facts), ["label", "url"])
-}
-
-fn add_texts(
-    texts: &mut Vec<(String, String)>,
-    facts: &[Fact],
-    field: &str,
-    by_detail: bool,
-) {
-    for fact in lab::all(facts, field) {
-        let language = if by_detail { &fact.detail } else { &fact.language };
-        if !language.is_empty() && !texts.iter().any(|(known, _)| known == language) {
-            texts.push((language.clone(), fact.value.clone()));
-        }
-    }
-}
-
-fn add_tags(tags: &mut Vec<(String, String)>, facts: &[Fact]) {
-    let chips =
-        ["tag", "theme", "tone"].into_iter().flat_map(|field| lab::all(facts, field));
-    for fact in chips {
-        let slug = lab::slugged(&fact.value);
-        if !tags.iter().any(|(known, _)| lab::slugged(known) == slug) {
-            tags.push((slug.clone(), lab::humanize(&slug)));
-        }
-    }
-}
-
-fn add_names(names: &mut Vec<String>, facts: &[Fact], field: &str) {
-    for fact in lab::all(facts, field) {
-        let lower = fact.value.to_lowercase();
-        if !names.iter().any(|known| known.to_lowercase().starts_with(&lower)) {
-            names.push(fact.value.clone());
-        }
-    }
-}
-
-fn edition(edition: &Edition) -> Value {
-    json!({
-        "year": (edition.year > 0).then_some(edition.year),
-        "publisher": edition.publisher,
-        "isbn": edition.isbn,
-        "format": edition.format,
-        "cover": (edition.cover > 0).then_some(edition.cover),
-        "language": edition.language,
-        "price": edition.price,
-    })
-}
-
-fn work_detail(
+fn ordered<'a>(
     library: &Library,
-    id: u32,
-    member: Member,
-    facts: &[Fact],
-    live: &Translated,
-) -> Option<Value> {
-    let book = library.book(member)?;
-    let code = library.code(member);
-    let Extras {
-        mut descriptions,
-        mut titles,
-        mut translators,
-        mut contributors,
-        original_title,
-        identifiers,
-        editions,
-        ..
-    } = library.work_extras(id, member);
-    let languages = library.members(id).into_iter().filter_map(|other| {
-        let language = library.code(other);
-        let title = library.book(other)?.title;
-        Some(json!({"language": language, "title": title, "url": work_url(id, language)}))
-    });
-    let mut tags = library.tags(member, &book);
-    add_tags(&mut tags, facts);
-    add_texts(&mut descriptions, facts, "summary", false);
-    add_texts(&mut titles, facts, "title_translation", true);
-    add_names(&mut translators, facts, "translator");
-    for fact in lab::all(facts, "illustrator") {
-        if !contributors.iter().any(|(_, name)| *name == fact.value) {
-            contributors.push(("illustrator".to_string(), fact.value.clone()));
+    books: impl Iterator<Item = (Member, Book)> + 'a,
+    sort: &str,
+) -> Box<dyn Iterator<Item = (Member, Book)> + 'a> {
+    if sort == "popular" {
+        return Box::new(books);
+    }
+    let mut books: Vec<(Member, Book)> = books.collect();
+    let year = |book: &Book| if book.year == 0 { u32::MAX } else { book.year };
+    match sort {
+        "year" => books.sort_by_key(|(_, book)| year(book)),
+        "newest" => books.sort_by_key(|(_, book)| Reverse(book.year)),
+        "rating" => {
+            books.sort_by_key(|&(member, _)| Reverse(rating_rank(library, member)))
         }
+        _ => books.sort_by_cached_key(|(_, book)| book.title.to_lowercase()),
     }
-    let original_title = match original_title.is_empty() {
-        true => lab::first(facts, "original_title").map(|fact| fact.value.clone()),
-        false => Some(original_title),
-    };
-    let first_published = lab::first(facts, "first_published")
-        .and_then(|fact| fact.year)
-        .filter(|&year| year != book.year as i32);
-    let stats = library.popularity(member).filter(|found| found.readers > 0);
-    let stats = stats.map(|found| {
-        let rating = (found.rating * 100.0).round() / 100.0;
-        json!({"readers": found.readers, "ratings": found.ratings, "rating": rating,
-            "editions": found.editions})
-    });
-    let description = library.description(member);
-    let stored = description.as_ref().is_some_and(|found| found.translated);
-    let description = description.map(|found| found.text);
-    let description = description.or_else(|| lab::text_in(facts, "summary", code));
-    let machine =
-        live.text("translations", code, member.work).filter(|_| description.is_none());
-    let translated = stored || machine.is_some();
-    let description = description.or(machine.map(str::to_string));
-    let original_language = lab::first(facts, "original_language");
-    let mut detail = summary(library, member, &book);
-    let more = json!({
-        "languages": languages.collect::<Vec<_>>(),
-        "description": description.map(|text| json!({"language": code, "text": text})),
-        "translated": translated,
-        "tags": objects(&tags, ["slug", "label"]),
-        "series": series_ref(library, member),
-        "stats": stats,
-        "descriptions": objects(&descriptions, ["language", "text"]),
-        "titles": objects(&titles, ["language", "text"]),
-        "original_title": original_title,
-        "translators": translators,
-        "contributors": objects(&contributors, ["role", "name"]),
-        "identifiers": identifiers,
-        "isbns": present(library.isbns(member)),
-        "editions": editions.iter().map(edition).collect::<Vec<_>>(),
-        "first_published": first_published,
-        "original_language": original_language.map(|fact| &fact.value),
-        "settings": present(lab::values(facts, "setting_place")),
-        "characters": present(lab::values(facts, "main_character")),
-        "awards": present(awards(facts)),
-        "links": present(link_refs(facts)),
-    });
-    if let (Value::Object(detail), Value::Object(more)) = (&mut detail, more) {
-        detail.extend(more);
-    }
-    Some(detail)
-}
-
-fn elsewhere(choice: Choice, path: &str, code: Option<&str>) -> Response {
-    let Choice::Moved(to) = choice else {
-        return ApiError::not_found("Work").into_response();
-    };
-    let query = code.map(|code| format!("?language={code}")).unwrap_or_default();
-    moved(format!("/api/v1/{path}/{to}{query}"))
-}
-
-fn resolve(library: &Library, id: u32, code: Option<&str>) -> Option<Member> {
-    match library.choose(id, code) {
-        Choice::Member(member) => Some(member),
-        Choice::Moved(to) => match library.choose(to, code) {
-            Choice::Member(member) => Some(member),
-            _ => None,
-        },
-        Choice::Missing => None,
-    }
-}
-
-fn loaded(found: Option<Response>) -> Response {
-    found.unwrap_or_else(|| ApiError::unavailable().into_response())
+    Box::new(books.into_iter())
 }
 
 fn pick<'a>(
@@ -455,18 +306,20 @@ fn pick<'a>(
 
 fn browse<'a>(
     library: &'a Library,
-    code: Option<&str>,
+    filter: &'a Filter,
 ) -> impl Iterator<Item = (Member, Book)> + 'a {
-    let chosen = code.map(|code| library.language(code));
+    let chosen = filter.language.as_deref().map(|code| library.language(code));
     let mut seen = HashSet::new();
-    let languages = (0..library.catalogues.len())
-        .filter(move |&language| chosen.is_none_or(|chosen| chosen == Some(language)));
-    languages
+    (0..library.catalogues.len())
+        .filter(move |&language| chosen.is_none_or(|chosen| chosen == Some(language)))
         .flat_map(|language| {
-            library.pool(language).iter().map(move |&(work, _)| Member { language, work })
+            let pool = library.pool(language).iter();
+            pool.map(move |(work, tags)| (Member { language, work: *work }, tags))
         })
-        .filter(move |member| seen.insert(member.work))
-        .filter_map(|member| Some((member, library.book(member)?)))
+        .filter(|(member, tags)| filter.tagged(library, *member, tags))
+        .filter_map(|(member, _)| Some((member, library.book(member)?)))
+        .filter(|(member, book)| filter.accepts(library, *member, book))
+        .filter(move |(member, _)| seen.insert(library.unified_of(member.work)))
 }
 
 pub async fn search(
@@ -477,223 +330,56 @@ pub async fn search(
     let filter = filter_of(&params)?;
     let query = params.q.trim().to_string();
     let found = blocking(&app, move |library| {
+        if query.is_empty() {
+            return Ok(listing(library, browse(library, &filter), (page, limit)));
+        }
         let wanted = page * limit + 1;
         let depth = if filter.is_open() { wanted } else { wanted.max(FILTERED_DEPTH) };
-        let code = filter.language.as_deref();
-        let (results, more) = if query.is_empty() {
-            let matching = browse(library, code)
-                .filter(|(member, book)| filter.accepts(library, *member, book))
-                .map(|(member, book)| summary(library, member, &book));
-            page_of(matching, page, limit)
-        } else {
-            let hits = library.search(&query, depth);
-            let matching = hits
-                .iter()
-                .filter_map(|hit| pick(library, hit, code))
-                .filter(|(member, book)| filter.accepts(library, *member, book))
-                .map(|(member, book)| summary(library, member, book));
-            page_of(matching, page, limit)
-        };
-        Ok(json!({
-            "query": query,
-            "page": page,
-            "limit": limit,
-            "more": more,
-            "results": results,
-        }))
+        let hits = library.search(&query, depth);
+        let matching = hits
+            .iter()
+            .filter_map(|hit| pick(library, hit, filter.language.as_deref()))
+            .filter(|(member, book)| filter.accepts(library, *member, book));
+        Ok(listing(library, matching, (page, limit)))
     });
     Ok(reply(found.await))
 }
 
-pub async fn work(
-    State(app): Shared,
-    Path(raw): Path<String>,
-    Query(params): Query<Params>,
-) -> Result<Response, ApiError> {
-    let id = id_of("work id", &raw)?;
-    let code = language_of(params.language.as_deref())?;
-    let (lab, live) = (app.lab(), app.translated());
-    let found = blocking(&app, move |library| {
-        let member = match library.choose(id, code.as_deref()) {
-            Choice::Member(member) => member,
-            other => return elsewhere(other, "works", code.as_deref()),
-        };
-        match work_detail(library, id, member, lab.work(id), &live) {
-            Some(mut detail) => {
-                let buy = crate::stores::for_book(library, member, lab.prices(id));
-                detail["buy"] = buy.iter().map(crate::stores::Buy::json).collect();
-                compact(detail)
-            }
-            None => ApiError::not_found("Work").into_response(),
-        }
-    });
-    Ok(loaded(found.await))
-}
-
-pub async fn works(
-    State(app): Shared,
-    Query(params): Query<Params>,
-) -> Result<Response, ApiError> {
-    let ids = ids_of(params.ids.as_deref())?;
-    let code = language_of(params.language.as_deref())?;
-    let found = blocking(&app, move |library| {
-        let mut missing = Vec::new();
-        let mut results = Vec::new();
-        for id in ids {
-            let member = resolve(library, id, code.as_deref())
-                .or_else(|| resolve(library, id, None));
-            match member.and_then(|member| summary_of(library, member)) {
-                Some(found) => results.push(found),
-                None => missing.push(id),
-            }
-        }
-        Ok(json!({ "results": results, "missing": missing }))
-    });
-    Ok(reply(found.await))
-}
-
-pub async fn similar(
-    State(app): Shared,
-    Path(raw): Path<String>,
-    Query(params): Query<Params>,
-) -> Result<Response, ApiError> {
-    let id = id_of("work id", &raw)?;
-    let limit = bounded("limit", params.limit.as_deref(), SIMILAR_LIMIT, MAX_LIMIT)?;
-    let code = language_of(params.language.as_deref())?;
-    let found = blocking(&app, move |library| {
-        let member = match library.choose(id, code.as_deref()) {
-            Choice::Member(member) => member,
-            other => return elsewhere(other, "similar", code.as_deref()),
-        };
-        let results = summaries(library, &library.similar(member, &[id], limit));
-        compact(json!({ "work": id, "results": results }))
-    });
-    Ok(loaded(found.await))
-}
-
-fn recommended(
-    library: &Library,
-    seeds: &[u32],
-    code: Option<&str>,
-    limit: usize,
-) -> Vec<Member> {
-    let mut scores: HashMap<u32, (f64, Member)> = HashMap::new();
-    let wanted = code.and_then(|code| library.language(code));
-    let unified: Vec<u32> = seeds.iter().map(|&id| library.unified_of(id)).collect();
-    for &seed in seeds {
-        let Some(member) =
-            resolve(library, seed, code).or_else(|| resolve(library, seed, None))
-        else {
-            continue;
-        };
-        for (rank, other) in
-            library.similar(member, &unified, limit * 3).into_iter().enumerate()
-        {
-            let id = library.unified_of(other.work);
-            let shown = library.display(id, wanted).unwrap_or(other);
-            let entry = scores.entry(id).or_insert((0.0, shown));
-            entry.0 += 1.0 / (RANK_DAMPING + rank as f64);
-        }
-    }
-    let mut ranked: Vec<(u32, f64, Member)> =
-        scores.into_iter().map(|(id, (score, member))| (id, score, member)).collect();
-    ranked.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
-    let mut authors = HashSet::new();
-    let fresh = ranked.into_iter().filter(|(_, _, member)| {
-        let book = library.book(*member);
-        let author = book.and_then(|book| Some(book.authors.first()?.number));
-        authors.insert(author.unwrap_or(0))
-    });
-    fresh.take(limit).map(|(_, _, member)| member).collect()
-}
-
-pub async fn recommend(
-    State(app): Shared,
-    Query(params): Query<Params>,
-) -> Result<Response, ApiError> {
-    let seeds = ids_of(params.ids.as_deref())?;
-    if seeds.len() > MAX_SEEDS {
-        return Err(ApiError::invalid(format!("ids needs 1-{MAX_SEEDS} values")));
-    }
-    let limit = bounded("limit", params.limit.as_deref(), SIMILAR_LIMIT, MAX_LIMIT)?;
-    let code = language_of(params.language.as_deref())?;
-    let found = blocking(&app, move |library| {
-        let members = recommended(library, &seeds, code.as_deref(), limit);
-        Ok(json!({ "seeds": seeds, "results": summaries(library, &members) }))
-    });
-    Ok(reply(found.await))
-}
-
-fn random_member(library: &Library, filter: &Filter, mut seed: u64) -> Option<Member> {
-    let hasher = std::hash::RandomState::new();
-    let languages: Vec<usize> = match filter.language.as_deref() {
-        Some(code) => vec![library.language(code)?],
-        None => (0..library.catalogues.len()).collect(),
-    };
-    for _ in 0..RANDOM_TRIES {
-        seed = hasher.hash_one(seed);
-        let language = *languages.get(seed as usize % languages.len().max(1))?;
-        let pool = library.pool(language);
-        let Some((work, _)) =
-            pool.get((seed >> 20) as usize % pool.len().clamp(1, RANDOM_DEPTH))
-        else {
-            continue;
-        };
-        let member = Member { language, work: *work };
-        let book = library.book(member)?;
-        if filter.accepts(library, member, &book) {
-            return Some(member);
-        }
-    }
-    None
-}
-
-pub async fn random(
-    State(app): Shared,
-    Query(params): Query<Params>,
-) -> Result<Response, ApiError> {
-    let filter = filter_of(&params)?;
-    let seed = std::hash::RandomState::new().hash_one(std::time::SystemTime::now());
-    let found = blocking(&app, move |library| {
-        let member = random_member(library, &filter, seed);
-        let found = member.and_then(|member| summary_of(library, member));
-        match found {
-            Some(found) => with_cache(compact(found), NO_STORE),
-            None => ApiError::not_found("Matching work").into_response(),
-        }
-    });
-    Ok(loaded(found.await))
-}
-
-fn suggestions(library: &Library, query: &str) -> Vec<Value> {
-    let hits = library.search(query, SUGGEST_WORKS);
+fn suggestions(library: &Library, query: &str, code: Option<&str>) -> Vec<Value> {
+    let depth = if code.is_some() { NAME_HITS } else { SUGGEST_WORKS };
+    let hits = library.search(query, depth);
     let words = tokenize(query);
     let mut seen = HashSet::new();
     let credited = hits.iter().flat_map(|hit| &hit.books).flat_map(|book| &book.authors);
     let named = credited
         .filter(|author| is_named(&words, &author.name) && seen.insert(author.number));
-    let authors = named.take(SUGGEST_AUTHORS).map(|author| {
-        json!({"kind": "author", "id": author.number, "label": author.name,
-            "detail": "Author"})
-    });
-    let works = hits.iter().take(SUGGEST_WORKS).filter_map(|hit| {
-        let (member, book) = hit_member(library, hit)?;
-        let author = book.authors.first().map(|author| author.name.clone());
-        let year = (book.year > 0).then(|| book.year.to_string());
-        let detail = author.into_iter().chain(year).collect::<Vec<_>>().join(" · ");
-        Some(json!({"kind": "work", "id": hit.work, "language": library.code(member),
-            "label": book.title, "detail": detail}))
+    let authors = named.take(SUGGEST_AUTHORS).map(
+        |author| json!({"kind": "author", "id": author.number, "label": author.name}),
+    );
+    let found = hits.iter().filter_map(|hit| Some((hit.work, pick(library, hit, code)?)));
+    let works = found.take(SUGGEST_WORKS).map(|(work, (member, book))| {
+        strip(json!({
+            "kind": "work",
+            "id": work,
+            "language": library.code(member),
+            "label": book.title,
+            "author": book.authors.first().map(|author| &author.name),
+            "year": (book.year > 0).then_some(book.year),
+        }))
     });
     authors.chain(works).collect()
 }
 
-pub async fn suggest(State(app): Shared, Query(params): Query<Params>) -> Response {
-    let query = params.q.trim_start().to_string();
+pub async fn suggest(
+    State(app): Shared,
+    Query(params): Query<Params>,
+) -> Result<Response, ApiError> {
+    let code = language_of(params.language.as_deref())?;
     let found = blocking(&app, move |library| {
-        let suggestions = suggestions(library, &query);
-        Ok(json!({ "query": query, "suggestions": suggestions }))
+        let found = suggestions(library, params.q.trim_start(), code.as_deref());
+        Ok(json!({ "suggestions": found }))
     });
-    reply(found.await)
+    Ok(reply(found.await))
 }
 
 pub async fn languages(State(app): Shared) -> Response {
@@ -707,11 +393,10 @@ pub async fn languages(State(app): Shared) -> Response {
                     "code": code,
                     "name": language_name(code),
                     "works": catalogue.work_count(),
-                    "url": format!("{SITE}/l/{code}"),
                 })
             })
             .collect();
-        languages.sort_by_key(|language| std::cmp::Reverse(language["works"].as_u64()));
+        languages.sort_by_key(|language| Reverse(language["works"].as_u64()));
         Ok(json!({ "languages": languages }))
     });
     reply(found.await)
@@ -729,7 +414,7 @@ pub async fn tags(
         let tags = tags.map(|(slug, label, kind, works)| {
             json!({ "slug": slug, "label": label, "category": kind, "works": works })
         });
-        Ok(json!({ "language": code, "tags": tags.collect::<Vec<_>>() }))
+        Ok(json!({ "tags": tags.collect::<Vec<_>>() }))
     });
     Ok(reply(found.await))
 }
@@ -739,29 +424,16 @@ pub async fn catalogue(
     Path(code): Path<String>,
     Query(params): Query<Params>,
 ) -> Result<Response, ApiError> {
-    let (page, limit) = paging(&params)?;
-    let code = language_of(Some(&code))?;
-    let filter = filter_of(&Params { language: None, ..params })?;
-    let code = code.ok_or_else(|| ApiError::invalid("language"))?;
+    let paging = paging(&params)?;
+    let sort = sort_of(params.sort.as_deref())?;
+    let filter = filter_of(&Params { language: Some(code.clone()), ..params })?;
     let found = blocking(&app, move |library| {
         let language =
             library.language(&code).ok_or_else(|| ApiError::not_found("Language"))?;
-        let matching = library
-            .pool(language)
-            .iter()
-            .map(|&(work, _)| Member { language, work })
-            .filter_map(|member| Some((member, library.book(member)?)))
-            .filter(|(member, book)| filter.accepts(library, *member, book))
-            .map(|(member, book)| summary(library, member, &book));
-        let (results, more) = page_of(matching, page, limit);
-        Ok(json!({
-            "language": code,
-            "total": library.catalogues[language].work_count(),
-            "page": page,
-            "limit": limit,
-            "more": more,
-            "results": results,
-        }))
+        let books = ordered(library, browse(library, &filter), &sort);
+        let mut body = listing(library, books, paging);
+        body["total"] = json!(library.catalogues[language].work_count());
+        Ok(body)
     });
     Ok(reply(found.await))
 }

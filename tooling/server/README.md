@@ -13,7 +13,7 @@ author and series pages, the JSON API and AVIF covers. The app loads covers from
 | `src/lab.rs` | Research export: work and author facts merged into pages and API |
 | `src/pages.rs`, `templates/` | HTML pages (askama), home page FAQ |
 | `static/`, `build.rs` | CSS, scripts, fonts, images; minified, hashed and served from `/s/` |
-| `src/v1.rs` | JSON API |
+| `src/v1.rs`, `src/v1/` | JSON API; every answer is tested against `openapi.json` |
 | `src/http.rs` | Canonical URLs, cache and security headers, ETag, assets |
 | `src/images.rs` | Cover fetch, trim, AVIF encode, disk cache |
 | `src/gate.rs` | Retired `/api/pow`, answered for old apps |

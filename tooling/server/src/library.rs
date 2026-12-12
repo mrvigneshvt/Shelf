@@ -332,6 +332,13 @@ impl Library {
         }
     }
 
+    /// The edition of a work in one language, by its shared or its own id.
+    pub fn edition(&self, work: u32, code: &str) -> Option<Member> {
+        let mut members = self.members(self.unified_of(work)).into_iter();
+        let shared = members.find(|&member| self.code(member) == code);
+        shared.or_else(|| Some(Member { language: self.language(code)?, work }))
+    }
+
     pub fn book(&self, member: Member) -> Option<Book> {
         self.catalogues[member.language].book(member.work)
     }
@@ -369,6 +376,14 @@ impl Library {
         let tags = &catalogue.segments[segment].tags;
         let found = book.tags.iter().filter_map(|&tag| tags.get(tag as usize));
         found.map(|tag| (tag.slug.clone(), tag.label.clone())).collect()
+    }
+
+    pub fn has_tag(&self, member: Member, tags: &[u8], slug: &str) -> bool {
+        let catalogue = &self.catalogues[member.language];
+        let Some((segment, _)) = catalogue.locate(member.work) else { return false };
+        let known = &catalogue.segments[segment].tags;
+        tags.iter()
+            .any(|&tag| known.get(tag as usize).is_some_and(|tag| tag.slug == slug))
     }
 
     pub fn tag_label(&self, member: Member, slug: &str) -> Option<String> {

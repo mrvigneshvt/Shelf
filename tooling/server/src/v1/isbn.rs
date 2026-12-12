@@ -2,14 +2,7 @@ use super::*;
 
 fn isbn_body(library: &Library, key: u32) -> Option<Value> {
     let member = library.isbn(key)?;
-    let isbn = isbn_of(key);
-    Some(json!({
-        "isbn10": isbn10(&isbn),
-        "isbn": isbn,
-        "work": library.unified_of(member.work),
-        "language": library.code(member),
-        "book": summary_of(library, member),
-    }))
+    Some(json!({ "isbn": isbn_of(key), "book": summary_of(library, member)? }))
 }
 
 pub async fn isbn(State(app): Shared, Path(raw): Path<String>) -> Response {
@@ -46,10 +39,10 @@ pub async fn isbns(
 
 pub async fn isbn_check(Path(raw): Path<String>) -> Response {
     let isbn = isbn_key(&raw).map(isbn_of);
-    compact(json!({
-        "input": raw,
+    let body = strip(json!({
         "valid": isbn.is_some(),
         "isbn10": isbn.as_deref().and_then(isbn10),
         "isbn13": isbn,
-    }))
+    }));
+    Json(body).into_response()
 }

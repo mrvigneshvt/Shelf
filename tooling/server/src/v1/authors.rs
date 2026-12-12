@@ -10,11 +10,8 @@ fn author_body(
     let wanted = code.and_then(|code| library.language(code));
     let author =
         library.author(id, wanted).ok_or_else(|| ApiError::not_found("Author"))?;
-    let works: Vec<u32> =
-        author.works.iter().map(|member| library.unified_of(member.work)).collect();
     let person = author.person;
     let stored = library.bio(author.number, &person.bio, code.unwrap_or("en"), live);
-    let photo = photo_path(author.number, PHOTO);
     let facts = facts.author(author.number);
     let pseudonyms = lab::values(facts, "pseudonym");
     let names = lab::aliases(&author.name, &person.names, &pseudonyms);
@@ -26,7 +23,7 @@ fn author_body(
     let mut bios = Vec::new();
     add_texts(&mut bios, facts, "bio", false);
     let first = |field: &str| lab::first(facts, field).map(|fact| fact.value.clone());
-    let mut body = json!({
+    let mut body = strip(json!({
         "id": author.number,
         "name": author.name,
         "born": (author.born > 0).then_some(author.born),
@@ -35,16 +32,16 @@ fn author_body(
         "bio": bio,
         "translated": stored.translated.then_some(true),
         "identifiers": person.identifiers,
-        "url": format!("{SITE}/a/{}", author.number),
-        "photos": images(photo.clone(), Shape::Author, PHOTO),
-        "photo": photo,
-        "works": works,
-    });
+        "photo": photo_path(author.number, PHOTO).map(|_| true),
+        "work_count": author.works.len(),
+    }));
     let more = json!({
         "birth_date": first("born"),
         "birthplace": first("birthplace"),
         "death_date": first("died"),
         "deathplace": first("deathplace"),
+        "legal_name": first("legal_name"),
+        "writing_languages": lab::values(facts, "writing_language"),
         "nationality": lab::values(facts, "nationality"),
         "occupations": lab::occupations(&lab::values(facts, "occupation")),
         "education": lab::values(facts, "education"),
@@ -72,50 +69,25 @@ pub async fn author(
     Ok(reply(found.await))
 }
 
-fn sorted(library: &Library, works: Vec<Member>, sort: &str) -> Vec<(Member, Book)> {
-    let mut books: Vec<(Member, Book)> = works
-        .into_iter()
-        .filter_map(|member| Some((member, library.book(member)?)))
-        .collect();
-    let year = |book: &Book| if book.year == 0 { u32::MAX } else { book.year };
-    match sort {
-        "year" => books.sort_by_key(|(_, book)| year(book)),
-        "newest" => books.sort_by_key(|(_, book)| std::cmp::Reverse(book.year)),
-        "title" => books.sort_by_key(|(_, book)| book.title.to_lowercase()),
-        _ => {}
-    }
-    books
-}
-
 pub async fn author_works(
     State(app): Shared,
     Path(raw): Path<String>,
     Query(params): Query<Params>,
 ) -> Result<Response, ApiError> {
-    let sort = params.sort.clone().unwrap_or_else(|| "popular".to_string());
-    if !["popular", "year", "newest", "title"].contains(&sort.as_str()) {
-        return Err(ApiError::invalid("sort must be popular, year, newest or title"));
-    }
+    let sort = sort_of(params.sort.as_deref())?;
     let id = id_of("author id", &raw)?;
-    let (page, limit) = paging(&params)?;
+    let paging = paging(&params)?;
     let code = language_of(params.language.as_deref())?;
     let found = blocking(&app, move |library| {
         let wanted = code.as_deref().and_then(|code| library.language(code));
         let author =
             library.author(id, wanted).ok_or_else(|| ApiError::not_found("Author"))?;
         let total = author.works.len();
-        let books = sorted(library, author.works, &sort);
-        let shown = books.iter().map(|(member, book)| summary(library, *member, book));
-        let (results, more) = page_of(shown, page, limit);
-        Ok(json!({
-            "author": author.number,
-            "sort": sort,
-            "total": total,
-            "page": page,
-            "limit": limit,
-            "more": more,
-            "results": results,
-        }))
+        let members = author.works.into_iter();
+        let books = members.filter_map(|member| Some((member, library.book(member)?)));
+        let mut body = listing(library, ordered(library, books, &sort), paging);
+        body["total"] = json!(total);
+        Ok(body)
     });
     Ok(reply(found.await))
 }
@@ -130,14 +102,13 @@ fn named_authors(library: &Library, query: &str, limit: usize) -> Vec<Value> {
     let fresh = numbers.filter(|&number| seen.insert(number)).take(limit);
     let found = fresh.filter_map(|number| {
         let author = library.author(number, None)?;
-        Some(json!({
+        Some(strip(json!({
             "id": author.number,
             "name": author.name,
             "born": (author.born > 0).then_some(author.born),
             "works": author.works.len(),
-            "url": format!("{SITE}/a/{}", author.number),
-            "photo": photo_path(author.number, PHOTO),
-        }))
+            "photo": photo_path(author.number, PHOTO).map(|_| true),
+        })))
     });
     found.collect()
 }
@@ -147,10 +118,8 @@ pub async fn authors(
     Query(params): Query<Params>,
 ) -> Result<Response, ApiError> {
     let limit = bounded("limit", params.limit.as_deref(), NAME_LIMIT, MAX_NAMES)?;
-    let query = params.q.trim().to_string();
     let found = blocking(&app, move |library| {
-        let results = named_authors(library, &query, limit);
-        Ok(json!({ "query": query, "results": results }))
+        Ok(json!({ "results": named_authors(library, params.q.trim(), limit) }))
     });
     Ok(reply(found.await))
 }
@@ -170,16 +139,13 @@ fn series_body(
     let works =
         series.members.iter().zip(&series.positions).filter_map(|(member, &at)| {
             let mut entry = summary_of(library, *member)?;
-            entry["work"] = json!(library.unified_of(member.work));
             entry["position"] = json!(at);
             Some(entry)
         });
-    let link = language.as_ref().map_or(String::new(), |code| format!("/{code}"));
     Ok(json!({
         "id": series.first,
         "name": series.name,
         "language": language,
-        "url": format!("{SITE}/series/{}{link}", series.first),
         "works": works.collect::<Vec<_>>(),
     }))
 }
@@ -187,12 +153,16 @@ fn series_body(
 pub async fn series(
     State(app): Shared,
     Path(raw): Path<String>,
+    RawQuery(query): RawQuery,
     Query(params): Query<Params>,
 ) -> Result<Response, ApiError> {
     let id = id_of("series id", &raw)?;
     let code = language_of(params.language.as_deref())?;
-    let found = blocking(&app, move |library| series_body(library, id, code.as_deref()));
-    Ok(reply(found.await))
+    let found = blocking(&app, move |library| match library.choose(id, None) {
+        Choice::Member(_) => reply(Some(series_body(library, id, code.as_deref()))),
+        other => elsewhere(other, "Series", "series", query.as_deref()),
+    });
+    Ok(loaded(found.await))
 }
 
 pub async fn series_search(
@@ -200,27 +170,25 @@ pub async fn series_search(
     Query(params): Query<Params>,
 ) -> Result<Response, ApiError> {
     let limit = bounded("limit", params.limit.as_deref(), NAME_LIMIT, MAX_NAMES)?;
-    let query = params.q.trim().to_string();
+    let code = language_of(params.language.as_deref())?;
     let found = blocking(&app, move |library| {
-        let hits = library.search(&query, NAME_HITS);
+        let hits = library.search(params.q.trim(), NAME_HITS);
         let mut seen = HashSet::new();
         let found = hits
             .iter()
-            .filter_map(|hit| hit_member(library, hit))
+            .filter_map(|hit| pick(library, hit, code.as_deref()))
             .filter_map(|(member, _)| Some((member, library.series(member)?)))
             .filter(|(_, series)| seen.insert(series.first))
             .take(limit)
             .map(|(member, series)| {
-                let code = library.code(member);
                 json!({
                     "id": series.first,
                     "name": series.name,
-                    "language": code,
+                    "language": library.code(member),
                     "volumes": series.members.len(),
-                    "url": format!("{SITE}/series/{}/{code}", series.first),
                 })
             });
-        Ok(json!({ "query": query, "results": found.collect::<Vec<_>>() }))
+        Ok(json!({ "results": found.collect::<Vec<_>>() }))
     });
     Ok(reply(found.await))
 }

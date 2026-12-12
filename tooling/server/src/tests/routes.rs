@@ -1,4 +1,5 @@
 use super::*;
+use serde_json::Value;
 
 #[test]
 fn isbns_become_segment_keys() {
@@ -100,6 +101,97 @@ async fn docs_serve_swagger_and_the_openapi_spec() {
         let uri = format!("{uri}?ids=10&isbns={STONE_ISBN}");
         let response = send(&app, get(&uri)).await;
         assert_eq!(response.status(), StatusCode::OK, "{route}");
+    }
+}
+
+fn assert_matches(spec: &Value, schema: &Value, value: &Value, at: &str) {
+    if let Some(name) = schema["$ref"].as_str() {
+        let pointer = name.trim_start_matches('#');
+        return assert_matches(spec, spec.pointer(pointer).expect(name), value, at);
+    }
+    if let Some(items) = value.as_array() {
+        assert_eq!(schema["type"], "array", "{at}");
+        return items
+            .iter()
+            .for_each(|item| assert_matches(spec, &schema["items"], item, at));
+    }
+    let Some(fields) = value.as_object() else {
+        let kind = match value {
+            Value::String(_) => "string",
+            Value::Bool(_) => "boolean",
+            _ if value.is_u64() && schema["type"] == "integer" => "integer",
+            Value::Number(_) => "number",
+            _ => "null",
+        };
+        return assert_eq!(schema["type"], kind, "{at}");
+    };
+    let (properties, required) = fields_of(spec, schema);
+    for name in required {
+        assert!(fields.contains_key(&name), "{at} lacks {name}");
+    }
+    for (name, field) in fields {
+        let known = properties.get(name);
+        let known = known.unwrap_or_else(|| panic!("{at}.{name} is undocumented"));
+        assert_matches(spec, known, field, &format!("{at}.{name}"));
+    }
+}
+
+fn fields_of(spec: &Value, schema: &Value) -> (BTreeMap<String, Value>, Vec<String>) {
+    if let Some(name) = schema["$ref"].as_str() {
+        return fields_of(spec, spec.pointer(name.trim_start_matches('#')).expect(name));
+    }
+    if let Some(parts) = schema["allOf"].as_array() {
+        let mut merged = (BTreeMap::new(), Vec::new());
+        for (properties, required) in parts.iter().map(|part| fields_of(spec, part)) {
+            merged.0.extend(properties);
+            merged.1.extend(required);
+        }
+        return merged;
+    }
+    let properties = serde_json::from_value(schema["properties"].clone()).unwrap();
+    (properties, serde_json::from_value(schema["required"].clone()).unwrap_or_default())
+}
+
+#[tokio::test]
+async fn every_answer_matches_its_documented_schema() {
+    let (app, _) = lab::app_with_lab(&lab::lab_fixture());
+    let spec = json(&app, "/openapi.json").await;
+    let answers = [
+        ("search", "search?q=harry"),
+        ("suggest", "suggest?q=harry"),
+        ("works", "works?ids=10,999"),
+        ("works/{id}", "works/10"),
+        ("works/{id}", "works/12"),
+        ("works/{id}", "works/13"),
+        ("similar/{id}", "similar/12"),
+        ("recommend", "recommend?ids=12"),
+        ("random", "random"),
+        ("authors", "authors?q=rowling"),
+        ("authors/{id}", "authors/100"),
+        ("authors/{id}/works", "authors/100/works"),
+        ("series", "series?q=harry"),
+        ("series/{id}", "series/10"),
+        ("isbn", "isbn?isbns=0747532699,9780306406157,abc"),
+        ("isbn/{isbn}", "isbn/0747532699"),
+        ("isbn/{isbn}/check", "isbn/0747532699/check"),
+        ("languages", "languages"),
+        ("tags", "tags"),
+        ("catalogue/{language}", "catalogue/en"),
+    ];
+    for (path, uri) in answers {
+        let answer = &spec["paths"][format!("/api/v1/{path}")]["get"]["responses"]["200"];
+        let schema = &answer["content"]["application/json"]["schema"];
+        let found = json(&app, &format!("/api/v1/{uri}")).await;
+        assert_matches(&spec, schema, &found, uri);
+    }
+    let example = |path: &str| {
+        &spec["paths"][path]["get"]["responses"]["200"]["content"]["application/json"]
+    };
+    for path in spec["paths"].as_object().unwrap().keys() {
+        let content = example(path);
+        if path.starts_with("/api/v1/") {
+            assert_matches(&spec, &content["schema"], &content["example"], path);
+        }
     }
 }
 
@@ -452,6 +544,7 @@ async fn pages_carry_search_engine_metadata() {
     let api = text_of(send(&app, get("/api")).await).await;
     assert!(api.contains("<h1>Free Book API</h1>") && api.contains("\"WebAPI\""));
     assert!(api.contains("/api/v1/isbn/{isbn}") && api.contains("href=/docs"));
+    assert!(api.contains("pip install bookinfo"));
 }
 
 #[tokio::test]
@@ -510,7 +603,7 @@ async fn json_api_answers_every_route() {
     assert_eq!(stone["editions"][0]["language"], "en");
     assert_eq!(stone["editions"][0]["price"], "GBP 10.99");
     assert_eq!(stone["description"]["text"], "A boy learns he is a wizard.");
-    assert_eq!(stone["cover"], "/b/10/en/320.avif");
+    assert_eq!(stone["cover"], true);
     assert!(stone["tags"].as_array().unwrap().iter().any(|tag| tag["slug"] == "fantasy"));
     let german = json(&app, "/api/v1/works/10?language=de").await;
     assert_eq!(german["title"], "Harry Potter und der Stein der Weisen");
@@ -522,24 +615,21 @@ async fn json_api_answers_every_route() {
     );
     assert_eq!(json(&app, "/api/v1/works/999").await["error"]["code"], "not_found");
     let dune = json(&app, "/api/v1/works/12").await;
-    assert!(dune["series"].is_null() && dune["editions"].as_array().unwrap().is_empty());
     let dune = dune.as_object().unwrap();
-    assert!(!dune.contains_key("series") && !dune.contains_key("original_title"));
+    for empty in ["series", "editions", "original_title", "translated"] {
+        assert!(!dune.contains_key(empty), "{empty}");
+    }
     let rowling = json(&app, "/api/v1/authors/100").await;
     assert_eq!(rowling["name"], "J. K. Rowling");
-    assert_eq!(
-        rowling["works"],
-        serde_json::json!([10, 11, GERMAN_PRISONER, SWEDISH_LATER])
-    );
     assert_eq!(rowling["bio"], "British author of the Harry Potter books.");
     let series = json(&app, "/api/v1/series/10").await;
-    assert_eq!(series["works"][1]["work"], 11);
+    assert_eq!(series["works"][1]["id"], 11);
     assert_eq!(series["works"][2]["position"], 3);
     assert_eq!(json(&app, "/api/v1/series/12").await["name"], "Sandvärlden");
     assert_eq!(json(&app, "/api/v1/series/999").await["error"]["code"], "not_found");
     let isbn = json(&app, "/api/v1/isbn/978-0-7475-3269-9").await;
     assert_eq!(
-        (isbn["work"].clone(), isbn["isbn"].clone()),
+        (isbn["book"]["id"].clone(), isbn["isbn"].clone()),
         (10.into(), STONE_ISBN.into())
     );
     let zero_led = json(&app, "/api/v1/isbn/0747532699").await;
@@ -673,8 +763,8 @@ globalThis.document = {
 globalThis.addEventListener = () => {};
 globalThis.setTimeout = (callback) => callback();
 const suggestions = [
-  { kind: 'work', id: 7, language: 'en', label: 'Dune', detail: 'Frank Herbert' },
-  { kind: 'author', id: 101, label: 'Frank Herbert', detail: 'Author' },
+  { kind: 'work', id: 7, language: 'en', label: 'Dune', author: 'Frank Herbert' },
+  { kind: 'author', id: 101, label: 'Frank Herbert' },
 ];
 const response = { status: 200, ok: true, json: async () => ({ suggestions }) };
 globalThis.fetch = async () => response;

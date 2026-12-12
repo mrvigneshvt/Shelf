@@ -3,9 +3,10 @@ if (input) {
   const list = input.form.appendChild(document.createElement('div'));
   const element = (tag, textContent) =>
     Object.assign(document.createElement(tag), { textContent });
-  const entry = ({ kind, id, language, label, detail }) => {
+  const entry = ({ kind, id, language, label, author, year }) => {
     const link = element('a', label);
     link.href = kind === 'work' ? `/b/${id}/${language}` : `/a/${id}`;
+    const detail = kind === 'work' ? [author, year].filter(Boolean).join(' · ') : 'Author';
     if (detail) link.append(element('small', detail));
     return link;
   };
