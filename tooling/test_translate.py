@@ -95,7 +95,9 @@ class ServeTest(unittest.TestCase):
         lab.mkdir()
         write_requests(self.directory / "inbox/bios-de.jsonl", [request(1, "Built.")])
         write_requests(lab / "bios-de.jsonl", [request(1, "Lab."), request(2, "Lab.")])
+        (lab / "titles-de.jsonl").write_text('{"work": 3, "te', encoding="utf-8")
         found = translate.inbox_requests([self.directory / "inbox", lab])
+        self.assertEqual(len(found), 1)
         texts = [entry["text"] for entry in found[0][1]]
         self.assertEqual(found[0][0], ("bios", "de"))
         self.assertEqual(texts, ["Built.", "Lab."])

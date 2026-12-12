@@ -501,8 +501,13 @@ def inbox_requests(inboxes):
             named = request_name(path)
             if not named:
                 continue
+            try:
+                loaded = load_requests(path)
+            except (OSError, ValueError) as error:
+                print(f"{path}: skipped, {error}", file=sys.stderr)
+                continue
             requests = queued.setdefault(named, {})
-            for request in load_requests(path):
+            for request in loaded:
                 requests.setdefault(request["work"], request)
     order = list(KINDS)
     ordered = sorted(queued, key=lambda named: (order.index(named[0]), named[1]))
