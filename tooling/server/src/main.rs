@@ -6,6 +6,7 @@ mod lab;
 mod library;
 mod pages;
 mod release;
+mod stores;
 #[cfg(test)]
 mod tests;
 mod translated;

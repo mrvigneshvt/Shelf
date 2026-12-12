@@ -399,6 +399,7 @@ fn work_detail(
         "translators": translators,
         "contributors": objects(&contributors, ["role", "name"]),
         "identifiers": identifiers,
+        "isbns": present(library.isbns(member)),
         "editions": editions.iter().map(edition).collect::<Vec<_>>(),
         "first_published": first_published,
         "original_language": original_language.map(|fact| &fact.value),
@@ -512,7 +513,11 @@ pub async fn work(
             other => return elsewhere(other, "works", code.as_deref()),
         };
         match work_detail(library, id, member, lab.work(id), &live) {
-            Some(detail) => compact(detail),
+            Some(mut detail) => {
+                let buy = crate::stores::for_book(library, member, lab.prices(id));
+                detail["buy"] = buy.iter().map(crate::stores::Buy::json).collect();
+                compact(detail)
+            }
             None => ApiError::not_found("Work").into_response(),
         }
     });

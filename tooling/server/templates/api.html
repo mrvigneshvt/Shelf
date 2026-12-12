@@ -9,7 +9,7 @@
 <h2>Endpoints</h2><p>Every request is a plain <code>GET</code>, answers are JSON, and browsers may call it from any site (CORS). Each book, author and series carries its cover links and its page on shlf.bid.</p><div class=scroll><table><tr><th>Request<th>Answer</tr>
 <tr><td><code>GET /api/v1/search?q=dune</code><td>Search books by title, author or ISBN, with filters: <code>language</code>, <code>author</code>, <code>tag</code>, <code>year_from</code>, <code>year_to</code>, <code>cover</code>, paging</tr>
 <tr><td><code>GET /api/v1/suggest?q=harry</code><td>Autocomplete for books and authors</tr>
-<tr><td><code>GET /api/v1/works/{id}</code><td>A book: authors, year, description, genres, series with previous and next, ratings, editions, ISBNs, other languages</tr>
+<tr><td><code>GET /api/v1/works/{id}</code><td>A book: authors, year, description, genres, series with previous and next, ratings, editions, ISBNs, other languages, bookstore links with recent prices</tr>
 <tr><td><code>GET /api/v1/works?ids=1,2,3</code><td>Up to 50 books in one request</tr>
 <tr><td><code>GET /api/v1/isbn/{isbn}</code><td>The book behind an ISBN-10 or ISBN-13</tr>
 <tr><td><code>GET /api/v1/isbn?isbns=…</code><td>Up to 50 ISBNs in one request</tr>

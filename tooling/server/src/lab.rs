@@ -83,6 +83,10 @@ struct Line {
     confirmed: bool,
     #[serde(default)]
     sources: Vec<String>,
+    #[serde(default)]
+    store: String,
+    #[serde(default)]
+    fetched: u64,
 }
 
 pub struct Fact {
@@ -95,11 +99,21 @@ pub struct Fact {
     pub sources: Vec<String>,
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct Price {
+    pub store: String,
+    pub amount: String,
+    pub currency: String,
+    pub url: String,
+    pub fetched: u64,
+}
+
 #[derive(Default)]
 pub struct Lab {
     pub version: String,
     works: HashMap<u32, Vec<Fact>>,
     authors: HashMap<u32, Vec<Fact>>,
+    prices: HashMap<u32, Vec<Price>>,
 }
 
 pub struct Item {
@@ -159,6 +173,28 @@ fn fact(line: Line) -> Option<(bool, u32, Fact)> {
     Some((line.kind == "work", id, fact))
 }
 
+fn price(line: Line) -> Option<(u32, Price)> {
+    let id: u32 = line.id.parse().ok().filter(|&id| id > 0)?;
+    let amount = line.value.trim();
+    let currency = line.detail.unwrap_or_default();
+    let url = line.sources.into_iter().find(|url| host(url).is_some())?;
+    let valid = line.kind == "work"
+        && amount.parse::<f64>().is_ok_and(|number| number > 0.0)
+        && amount.len() <= 12
+        && currency.len() == 3
+        && currency.bytes().all(|byte| byte.is_ascii_uppercase())
+        && !line.store.is_empty()
+        && line.store.chars().count() <= MAX_SHORT;
+    let price = Price {
+        store: line.store,
+        amount: amount.to_string(),
+        currency,
+        url,
+        fetched: line.fetched,
+    };
+    valid.then_some((id, price))
+}
+
 fn add(facts: &mut Vec<Fact>, fact: Fact) {
     let same_field = facts.iter().filter(|known| known.field == fact.field);
     let repeated = facts.iter().any(|known| {
@@ -179,11 +215,16 @@ impl Lab {
         let mut hash = Sha256::new();
         for line in reader.split(b'\n') {
             let Ok(line) = line else { break };
-            let Some((is_work, id, fact)) =
-                serde_json::from_slice(&line).ok().and_then(fact)
-            else {
+            let Ok(parsed) = serde_json::from_slice::<Line>(&line) else { continue };
+            if parsed.field == "price" {
+                let Some((id, price)) = price(parsed) else { continue };
+                hash.update(&line);
+                let prices = lab.prices.entry(id).or_default();
+                prices.retain(|known| known.store != price.store);
+                prices.push(price);
                 continue;
-            };
+            }
+            let Some((is_work, id, fact)) = fact(parsed) else { continue };
             hash.update(&line);
             let items = if is_work { &mut lab.works } else { &mut lab.authors };
             add(items.entry(id).or_default(), fact);
@@ -194,6 +235,10 @@ impl Lab {
 
     pub fn work(&self, id: u32) -> &[Fact] {
         self.works.get(&id).map_or(&[], Vec::as_slice)
+    }
+
+    pub fn prices(&self, id: u32) -> &[Price] {
+        self.prices.get(&id).map_or(&[], Vec::as_slice)
     }
 
     pub fn author(&self, id: u32) -> &[Fact] {

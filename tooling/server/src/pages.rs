@@ -222,6 +222,7 @@ struct BookPage {
     overview: String,
     stats: String,
     links: Vec<Link>,
+    buy: Vec<crate::stores::Buy>,
     description: String,
     translated: bool,
     tags: Vec<String>,
@@ -968,7 +969,8 @@ pub async fn book(State(app): Shared, Path(segments): Path<Vec<String>>) -> Resp
             Ok(member) => member,
             Err(target) => return target.map_or_else(not_found, moved),
         };
-        let page = book_view(library, id, member, lab.work(id), &live);
+        let buy = crate::stores::for_book(library, member, lab.prices(id));
+        let page = book_view(library, id, member, lab.work(id), &live, buy);
         page.map_or_else(not_found, render)
     });
     respond(page.await)
@@ -1204,6 +1206,7 @@ fn book_view(
     member: Member,
     lab_facts: &[Fact],
     live: &Translated,
+    buy: Vec<crate::stores::Buy>,
 ) -> Option<BookPage> {
     let book = library.book(member)?;
     let code = library.code(member);
@@ -1306,6 +1309,7 @@ fn book_view(
         overview: overview.into_iter().flatten().collect::<Vec<_>>().join(" · "),
         stats: stats(library, member),
         links,
+        buy,
         tags: tags(library, id, member, &book, &view.chips),
         facts: facts(&book, &extras, lab_facts, code),
         others,

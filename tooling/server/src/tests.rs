@@ -1831,3 +1831,42 @@ fn lab_texts_are_queued_where_pages_lack_one() {
     let written = std::fs::read_to_string(queue.join("requests-sv.jsonl")).unwrap();
     assert_eq!(written.lines().count(), 2);
 }
+
+fn price_line(store: &str, currency: &str, age_days: u64) -> String {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap();
+    let fetched = now.as_secs() - age_days * 86_400;
+    let url = format!("https://www.store.example/book/{STONE_ISBN}");
+    let extra = serde_json::json!({"detail": currency, "store": store, "fetched": fetched,
+        "sources": [url]});
+    lab_line("work", 10, "price", "12.50", extra)
+}
+
+#[tokio::test]
+async fn book_pages_link_bookstores_with_fresh_prices() {
+    let mut lines = lab_fixture();
+    lines.push(price_line("Barnes & Noble", "USD", 2));
+    lines.push(price_line("Waterstones", "GBP", 40));
+    lines.push(price_line("Powell's", "dollars", 1));
+    let (app, shared) = app_with_lab(&lines);
+    assert_eq!(shared.lab().prices(10).len(), 2);
+    let stone = page(&app, "/b/10").await;
+    let buy = stone.split("<p class=buy>").nth(1).unwrap().split("</p>").next().unwrap();
+    assert!(buy.contains(&format!("href=\"https://bookshop.org/book/{STONE_ISBN}\"")));
+    assert!(
+        buy.contains(&format!("href=\"https://www.store.example/book/{STONE_ISBN}\""))
+    );
+    assert!(buy.contains("Barnes &#38; Noble</a> <small>12.50 USD ("));
+    assert!(buy.contains(&format!("waterstones.com/books/search/term/{STONE_ISBN}")));
+    assert!(!buy.contains("GBP") && !buy.contains("dollars"));
+    let german = page(&app, "/b/10/de").await;
+    assert!(german.contains("https://www.thalia.de/suche?sq="));
+    assert!(!german.contains("12.50 USD"));
+    let api = json(&app, "/api/v1/works/10").await;
+    assert_eq!(api["isbns"][0], STONE_ISBN);
+    let stores = api["buy"].as_array().unwrap();
+    let priced = stores.iter().find(|store| store["store"] == "Barnes & Noble").unwrap();
+    assert_eq!(priced["price"]["amount"], "12.50");
+    assert_eq!(priced["price"]["currency"], "USD");
+    let stale = stores.iter().find(|store| store["store"] == "Waterstones").unwrap();
+    assert!(stale.get("price").is_none());
+}
