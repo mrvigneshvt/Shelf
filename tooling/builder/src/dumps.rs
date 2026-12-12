@@ -866,6 +866,10 @@ pub struct TitleRecord {
 
 pub type Volume<'a> = (&'a str, u16);
 
+fn clipped(text: &str) -> &str {
+    &text[..text.floor_char_boundary(u8::MAX as usize)]
+}
+
 #[derive(Default)]
 pub struct Titles {
     records: Vec<TitleRecord>,
@@ -922,8 +926,9 @@ impl Titles {
     pub fn add(&mut self, key: (u32, u8), title: &str, series: Volume, year: u16) {
         let (work, language) = key;
         let start = u32::try_from(self.text.len()).expect("edition titles under 4 GB");
+        let (title, name) = (clipped(title), clipped(series.0));
         self.text.push_str(title);
-        self.text.push_str(series.0);
+        self.text.push_str(name);
         self.records.push(TitleRecord {
             work,
             language,
@@ -936,7 +941,7 @@ impl Titles {
             publisher: 0,
             start,
             title_length: title.len() as u8,
-            series_length: series.0.len() as u8,
+            series_length: name.len() as u8,
         });
     }
 
@@ -948,7 +953,8 @@ impl Titles {
         let start = u32::try_from(self.text.len()).expect("edition titles under 4 GB");
         let (series, position) =
             edition.series.as_ref().map_or(("", 0), |(name, at)| (name.as_str(), *at));
-        self.text.push_str(&edition.title);
+        let (title, series) = (clipped(&edition.title), clipped(series));
+        self.text.push_str(title);
         self.text.push_str(series);
         self.records.push(TitleRecord {
             work: edition.work,
@@ -961,7 +967,7 @@ impl Titles {
             readers: edition.readers,
             publisher: edition.publisher,
             start,
-            title_length: edition.title.len() as u8,
+            title_length: title.len() as u8,
             series_length: series.len() as u8,
         });
     }
@@ -1726,6 +1732,20 @@ pub fn works(source: &str, replay: &Path, context: &Context) -> Works {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn long_titles_are_clipped_on_a_character_boundary() {
+        let title = "Книга ".repeat(30);
+        let series = "Серия ".repeat(30);
+        let mut titles = super::Titles::default();
+        titles.add((7, 3), &title, (&series, 2), 2001);
+        titles.add((7, 4), "Short", ("", 0), 2002);
+        let [long, short] = titles.of(7) else { panic!("two records") };
+        assert!(title.starts_with(titles.title(long)) && titles.title(long).len() <= 255);
+        assert!(series.starts_with(titles.series(long)));
+        assert!(titles.title(long).len() > 250 && titles.series(long).len() > 250);
+        assert_eq!((titles.title(short), titles.series(short)), ("Short", ""));
+    }
+
     #[test]
     fn work_years_before_the_author_could_write_ignored() {
         assert_eq!(work_year(&[1927, 1732], 1873), 1927);
