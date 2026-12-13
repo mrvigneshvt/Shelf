@@ -553,6 +553,7 @@ private fun BookTile(
             book.title,
             Modifier.padding(top = 10.dp),
             style = Look.type.label,
+            minLines = 2,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
         )

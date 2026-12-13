@@ -6,13 +6,18 @@ import org.junit.Test
 
 private val FANTASY = listOf("fiction", "fantasy", "magic")
 
-private fun fantasy(work: Int, series: String? = null) =
-    Fixture(work, "Tale $work", "Writer $work", FANTASY, series, score = work % 7)
+private fun fantasy(work: Int, series: String? = null): Fixture {
+    val score = if (series == null) 1 + work % 7 else 0
+    return Fixture(work, "Tale $work", "Writer $work", FANTASY, series, score = score)
+}
+
+private fun space(work: Int) =
+    Fixture(work, "Orbit $work", "Pilot $work", listOf("fiction", "space"), score = 9)
 
 private val BOOKS = listOf(1, 2, 3).map { fantasy(it, "Ember") } +
     listOf(11, 12).map { fantasy(it, "Frost") } +
     (20..29).map(::fantasy) +
-    (40..45).map { Fixture(it, "Orbit $it", "Pilot $it", listOf("fiction", "space")) }
+    (40..45).map(::space)
 
 private val shelfCatalogue = catalogue(BOOKS)
 private val recommender = Recommender(shelfCatalogue)
@@ -38,9 +43,9 @@ class RecommendTest {
 
     @Test
     fun readersKeepPopularAndStarterRowsWithoutTheirBooks() {
-        val rows = recommender.rows(listOf(Saved(20, Shelf.Read, 0)), seed = 7)
+        val rows = recommender.rows(listOf(Saved(40, Shelf.Read, 0)), seed = 7, size = 4)
         val popular = rows.first { it.kind == RowKind.Popular }.books.map { it.work }
-        assertTrue(popular.size > 1 && 20 !in popular)
+        assertTrue(popular.size > 1 && 40 !in popular)
         assertTrue(rows.any { it.kind == RowKind.Starters })
     }
 
@@ -55,7 +60,7 @@ class RecommendTest {
 
     @Test
     fun newReadersGetSeriesStartersAndGenreRows() {
-        val rows = recommender.rows(emptyList())
+        val rows = recommender.rows(emptyList(), size = 4)
         val starters = rows.first { it.kind == RowKind.Starters }.books.map { it.work }
         assertTrue(starters.containsAll(listOf(1, 11)))
         assertTrue(starters.none { it in listOf(2, 3, 12) })

@@ -98,7 +98,7 @@ private const val MIN_SEED_WEIGHT = 0.1
 
 private typealias Vector = Map<Int, Double>
 
-private data class TitleKey(val key: String, val author: String)
+data class TitleKey(val key: String, val author: String)
 
 private class Source(
     val book: Book,
@@ -193,11 +193,6 @@ enum class RowKind {
     Popular,
     Starters,
     Genre,
-}
-
-fun withoutRepeats(rows: List<List<Book>>): List<List<Book>> {
-    val shown = mutableSetOf<Int>()
-    return rows.map { books -> books.filter { shown.add(it.work) } }
 }
 
 class HomeRow(
@@ -956,8 +951,10 @@ class Recommender(
             .map { it.value }
             .distinct()
             .let(catalogue::books)
+            .asSequence()
             .filter { taken.add(titleKey(it)) }
             .take(size)
+            .toList()
         return if (books.isEmpty()) null else HomeRow(RowKind.Series, books)
     }
 
@@ -1005,8 +1002,10 @@ class Recommender(
             val books = worksOf(author)
                 .sortedByDescending(catalogue::score)
                 .take(size * 4)
+                .asSequence()
                 .mapNotNull(picker::accept)
                 .take(size)
+                .toList()
             if (books.size < MIN_ROW) continue
             rows += HomeRow(RowKind.Author, books, author = author)
         }
@@ -1020,9 +1019,10 @@ class Recommender(
         size: Int = 12,
     ): List<HomeRow> {
         val profile = buildProfile(entries, hidden)
-        if (profile.clusters.isEmpty()) return starterRows(size, hidden)
-        val random = Random(seed)
+        val unavailable = hidden + profile.library
         val taken = profile.seen.toMutableSet()
+        if (profile.clusters.isEmpty()) return starterRows(size, unavailable, taken)
+        val random = Random(seed)
         val rows = mutableListOf<HomeRow>()
         seriesRow(profile, taken, size)?.let { rows += it }
         val kin = kinOf(profile.clusters.flatMap { it.books })
@@ -1041,14 +1041,16 @@ class Recommender(
                 }
                 .sortedByDescending { it.score }
                 .take(size * ROW_POOL)
+                .asSequence()
                 .mapNotNull { picker.accept(it.work) }
+                .take(size)
+                .toList()
             if (books.size >= MIN_ROW) {
-                rows += HomeRow(RowKind.Because, books.take(size), cluster.readBooks)
+                rows += HomeRow(RowKind.Because, books, cluster.readBooks)
             }
         }
         rows += authorRows(profile, taken, size)
-        val shown = rows.flatMap { row -> row.books.map { it.work } }
-        return rows + starterRows(size, hidden + profile.library + shown)
+        return rows + starterRows(size, unavailable, taken)
     }
 
     private fun opensSeries(work: Int): Boolean {
@@ -1056,24 +1058,38 @@ class Recommender(
         return members.size > 1 && members.first() == work
     }
 
-    fun starters(limit: Int, hidden: Set<Int> = emptySet()): List<Book> {
-        val picker = Picker(hidden = hidden)
-        return catalogue.popularWorks(limit * STARTER_POOL)
+    fun starters(
+        limit: Int,
+        hidden: Set<Int> = emptySet(),
+        shown: Set<TitleKey> = emptySet(),
+    ): List<Book> {
+        val picker = Picker(hidden = hidden, titles = shown.toMutableSet())
+        return catalogue.popularWorks(limit * STARTER_POOL + hidden.size + shown.size)
+            .asSequence()
             .filter(::opensSeries)
             .mapNotNull(picker::accept)
             .take(limit)
+            .toList()
     }
 
-    private fun starterRows(size: Int, hidden: Set<Int>): List<HomeRow> {
-        val starters = starters(size, hidden)
+    private fun starterRows(
+        size: Int,
+        hidden: Set<Int>,
+        taken: MutableSet<TitleKey>,
+    ): List<HomeRow> {
+        fun popularRow(kind: RowKind, tag: Tag? = null): HomeRow {
+            val books = popular(size, tag?.id, hidden = hidden, shown = taken)
+            taken += books.map(::titleKey)
+            return HomeRow(kind, books, tag = tag)
+        }
+        val popular = popularRow(RowKind.Popular)
+        val starters = starters(size, hidden, taken)
+        taken += starters.map(::titleKey)
         val genres = catalogue.tags
             .filter { it.category == "genre" && catalogue.tagCount(it.id) > 0 }
             .sortedByDescending { catalogue.tagCount(it.id) }
             .take(STARTER_GENRES)
-            .map {
-                HomeRow(RowKind.Genre, popular(size, it.id, hidden = hidden), tag = it)
-            }
-        val popular = HomeRow(RowKind.Popular, popular(size, hidden = hidden))
+            .map { popularRow(RowKind.Genre, it) }
         val series = HomeRow(RowKind.Starters, starters)
             .takeIf { starters.size >= MIN_SERIES_ROW }
         return listOfNotNull(popular, series) + genres.filter { it.books.size >= MIN_ROW }
@@ -1143,12 +1159,15 @@ class Recommender(
         hidden: Set<Int> = emptySet(),
         parts: List<Int> = emptyList(),
         era: IntRange? = null,
+        shown: Set<TitleKey> = emptySet(),
     ): List<Book> {
-        val picker = Picker(hidden = hidden)
+        val picker = Picker(hidden = hidden, titles = shown.toMutableSet())
+        val pool = limit * 6
+        val depth = pool + hidden.size + shown.size
         val works = if (tag == null) {
-            catalogue.popularWorks(limit * 6)
+            catalogue.popularWorks(depth)
         } else {
-            catalogue.topWorks(catalogue.genreWorks(listOf(tag) + parts, era), limit * 6)
+            catalogue.topWorks(catalogue.genreWorks(listOf(tag) + parts, era), depth)
         }
         val ordered = when (sort) {
             TagSort.Popular -> works
@@ -1157,7 +1176,10 @@ class Recommender(
                 catalogue.popularityOf(work)?.let(::smoothedRating) ?: 0.0
             }
         }
-        return ordered.mapNotNull(picker::accept)
+        return ordered.asSequence()
+            .mapNotNull(picker::accept)
+            .take(pool)
+            .toList()
             .sortedBy { !isLocalTitle(it.title, catalogue.language) }
             .take(limit)
     }

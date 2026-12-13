@@ -72,7 +72,6 @@ fun HomeScreen(navigator: Navigator) {
     val reading = saved.orEmpty().filter { it.shelf == Shelf.Reading }
     val want = saved.orEmpty().filter { it.shelf == Shelf.Want }.map { it.toBook() }
     val homeRows = rows.orEmpty()
-    val uniqueRows = withoutRepeats(listOf(want) + homeRows.map { it.books }).drop(1)
     fun resume(entry: Saved) = scope.launch {
         val listening = library.isListening(entry.work)
         if (library.hasFile(progress?.get(entry.work)) || listening) {
@@ -116,12 +115,9 @@ fun HomeScreen(navigator: Navigator) {
             item { NoCatalogue { navigator.settings(SettingsPage.Catalogue) } }
             return@LazyColumn
         }
-        homeRows.zip(uniqueRows).forEach { (row, books) ->
-            if (books.isEmpty()) return@forEach
-            item(key = row.key) {
-                val more = rowMore(row, navigator)
-                BookSection(rowTitle(row), books, row.key, navigator::book, onMore = more)
-            }
+        items(homeRows, key = { it.key }) { row ->
+            val more = rowMore(row, navigator)
+            BookSection(rowTitle(row), row.books, row.key, navigator::book, onMore = more)
         }
     }
 }
