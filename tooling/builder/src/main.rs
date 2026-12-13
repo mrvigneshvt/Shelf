@@ -839,6 +839,7 @@ fn scan_group(
     let (mut books, claimants): (Vec<Book>, Vec<Book>) =
         works.books.into_iter().partition(is_listed);
     eprintln!("dumps of {}, {} books", works.month, books.len());
+    base.enrichment.wikidata.correct_years(&mut books);
     base.enrichment.wikidata.add_subject_themes(&mut books);
     tags::fill_author_tags(&mut books);
     tags::rank_themes(&mut books);

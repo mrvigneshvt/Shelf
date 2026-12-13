@@ -485,12 +485,25 @@ fn first_cover(value: &Value) -> u32 {
 
 const PLACEHOLDER_YEARS: [u16; 2] = [1800, 1900];
 const SECONDS_PER_YEAR: u64 = 31_556_952;
+const LAUNCH_EDITIONS: usize = 10;
+const STRAY_YEARS: u16 = 5;
 
 static LATEST_YEAR: LazyLock<u16> = LazyLock::new(|| {
     let since_epoch = SystemTime::now().duration_since(UNIX_EPOCH);
     let years = since_epoch.map_or(0, |elapsed| elapsed.as_secs() / SECONDS_PER_YEAR);
     1971 + years as u16
 });
+
+/// The `first` year of a work, or when many of its editions came out soon after a year
+/// only one of them names. `years` are those of its editions in the built languages.
+fn launch_year(first: u16, years: &[u16]) -> u16 {
+    let named = |wanted: u16| years.iter().filter(|&&year| year == wanted).count();
+    if named(first) != 1 {
+        return first;
+    }
+    let mut later = first + 1..=first + STRAY_YEARS;
+    later.find(|&year| named(year) >= LAUNCH_EDITIONS).unwrap_or(first)
+}
 
 fn work_year(years: &[u16], birth: u16) -> u16 {
     let possible = |year: &&u16| **year > 0 && (birth == 0 || **year >= birth + 10);
@@ -716,11 +729,16 @@ pub fn people(source: &str, wanted: &HashSet<u32>) -> HashMap<u32, Person> {
     found
 }
 
+/// Committees and publishers. Shared pen names are organisations with a personal name.
+fn is_corporate(author: &Value) -> bool {
+    text(author, "entity_type") == "org" && text(author, "personal_name").is_empty()
+}
+
 pub fn authors(source: &str, redirects: &Redirects) -> Authors {
     let mut names = Names::default();
     let parse = |line: &[u8]| {
         let author = json(line)?;
-        if text(&author, "entity_type") == "org" {
+        if is_corporate(&author) {
             return None;
         }
         let name = libraries::normalized_name(latin_name(&author)?);
@@ -1638,7 +1656,10 @@ fn book_from(id: u32, work: &Value, context: &Context) -> Option<Book> {
     let birth = authors.first().and_then(|&author| context.authors.get(author));
     let birth = birth.map_or(0, |author| author.birth);
     let published = year_of(text(work, "first_publish_date"));
-    let year = work_year(&[published, facts.first_year], birth);
+    let editions = context.titles.of(id).iter();
+    let years: Vec<u16> = editions.map(|record| record.year).collect();
+    let first_year = launch_year(facts.first_year, &years);
+    let year = work_year(&[published, first_year], birth);
     Some(Book {
         work: id,
         title: title.to_string(),
@@ -1744,6 +1765,31 @@ mod tests {
         assert!(series.starts_with(titles.series(long)));
         assert!(titles.title(long).len() > 250 && titles.series(long).len() > 250);
         assert_eq!((titles.title(short), titles.series(short)), ("Short", ""));
+    }
+
+    #[test]
+    fn pen_names_of_several_people_are_authors_and_committees_are_not() {
+        let author = |name: &str| {
+            serde_json::json!({"entity_type": "org", "personal_name": name})
+        };
+        assert!(!is_corporate(&author("James S. A. Corey")));
+        assert!(is_corporate(&author("")));
+        assert!(!is_corporate(&serde_json::json!({"name": "Franz Kafka"})));
+    }
+
+    #[test]
+    fn a_stray_year_before_a_launch_with_many_editions_is_ignored() {
+        let launch = |stray: &[u16], year| [stray, &[year; LAUNCH_EDITIONS]].concat();
+        assert_eq!(launch_year(2019, &launch(&[2019], 2021)), 2021);
+        assert_eq!(launch_year(2019, &launch(&[2019, 2019], 2021)), 2019);
+        assert_eq!(launch_year(1813, &launch(&[1813], 1894)), 1813);
+        assert_eq!(launch_year(2014, &[2014, 2015, 2015]), 2014);
+        assert_eq!(launch_year(0, &[0]), 0);
+    }
+
+    #[test]
+    fn translations_keep_the_year_of_an_original_in_another_language() {
+        assert_eq!(launch_year(1925, &[1937; LAUNCH_EDITIONS]), 1925);
     }
 
     #[test]

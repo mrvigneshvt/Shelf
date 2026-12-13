@@ -1,0 +1,4 @@
+PREFIX wdt: <http://www.wikidata.org/prop/direct/>
+SELECT ?item ?value WHERE {
+  ?item wdt:P648 ?openlibrary ; wdt:P577 ?value .
+}

@@ -21,6 +21,7 @@ pub struct WikidataWork {
     pub labels: Vec<(String, String)>,
     pub subjects: Vec<String>,
     pub series: Vec<WikidataSeries>,
+    pub year: u16,
 }
 
 #[derive(Clone, Default)]
@@ -159,6 +160,15 @@ impl Wikidata {
                 linked.subjects.push(text.to_string());
             }
         });
+        rows(&directory.join("published.tsv"), |item, text, _| {
+            let year = dumps::year_of(text);
+            let linked = items.get_mut(&item).filter(|_| year > 0);
+            if let Some(linked) =
+                linked.filter(|known| known.year == 0 || year < known.year)
+            {
+                linked.year = year;
+            }
+        });
         series_rows(&directory.join("series.tsv"), &mut items);
         let rank = |linked: &WikidataWork| (linked.labels.len(), Reverse(linked.item));
         for (item, ids) in works {
@@ -220,6 +230,16 @@ impl Wikidata {
     }
 
     /// Adds the themes a work's Wikidata main subjects and genres name to its book.
+    /// Years editors checked replace those counted from editions.
+    pub fn correct_years(&self, books: &mut [Book]) {
+        for book in books {
+            let linked = self.works.get(&book.work);
+            if let Some(linked) = linked.filter(|linked| linked.year > 0) {
+                book.year = linked.year;
+            }
+        }
+    }
+
     pub fn add_subject_themes(&self, books: &mut [Book]) {
         for book in books.iter_mut() {
             let Some(linked) = self.works.get(&book.work) else {
@@ -360,6 +380,17 @@ mod tests {
         let book = GutenbergBook { id: 1342, ..GutenbergBook::default() };
         let matched = match_gutenberg(&[book], &[], &Authors::default(), &wikidata);
         assert_eq!(matched.keys().collect::<Vec<_>>(), [&5]);
+    }
+
+    #[test]
+    fn wikidata_years_replace_those_of_editions() {
+        let linked = |year| WikidataWork { year, ..WikidataWork::default() };
+        let works = HashMap::from([(1, linked(1951)), (2, linked(0))]);
+        let wikidata = Wikidata { works, ..Wikidata::default() };
+        let book = |work| Book { work, year: 1945, ..Book::default() };
+        let mut books = [book(1), book(2), book(3)];
+        wikidata.correct_years(&mut books);
+        assert_eq!(books.map(|book| book.year), [1951, 1945, 1945]);
     }
 
     #[test]

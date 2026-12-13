@@ -24,6 +24,7 @@ pub const MIN_SCORE: f32 = 150.0;
 const NATIVE_BONUS: f32 = 300.0;
 const NATIVE_FIRST: [&str; 2] = ["te", "hi"];
 const MAX_TITLE_BYTES: usize = 160;
+const ARTICLE_SHARE: usize = 4;
 const FOREIGN_TITLE_WORDS: usize = 3;
 const DESCRIPTION_TARGET: usize = 480;
 const DESCRIPTION_LIMIT: usize = 1000;
@@ -96,6 +97,7 @@ const NOISE_WORDS: &[&str] = &[
     "sic",
     "audiobook",
     "large print",
+    "bestselling backlist",
 ];
 const VOLUME_WORDS: &[&str] =
     &["book", "bk", "bk.", "vol", "vol.", "volume", "no.", "part"];
@@ -1378,13 +1380,24 @@ struct Vote<'a> {
     position: u16,
 }
 
-fn tally<'a>(mut ballots: Vec<(String, &'a str, u16)>) -> Option<Vote<'a>> {
+/// Key, spelling and volume number of a title or series name.
+type Ballot<'a> = (String, &'a str, u16);
+
+/// The most common name. Reprints often drop its article, so a share of them keeps it.
+fn tally(mut ballots: Vec<Ballot>) -> Option<Vote> {
     ballots.sort_unstable();
     let groups = ballots.chunk_by(|a, b| a.0 == b.0);
     let best = groups.max_by(|a, b| a.len().cmp(&b.len()).then(b[0].0.cmp(&a[0].0)))?;
+    let has_article =
+        |ballot: &Ballot| series_key(ballot.1) != tokenize(ballot.1).join(" ");
+    let articles = best.iter().filter(|ballot| has_article(ballot)).count();
+    let wants_article = articles * ARTICLE_SHARE >= best.len();
     let spellings = best.chunk_by(|a, b| a.1 == b.1);
     let spelling = spellings
-        .max_by_key(|same| (!is_shouted(same[0].1), same.len()))
+        .max_by_key(|same| {
+            let is_complete = has_article(&same[0]) == wants_article;
+            (!is_shouted(same[0].1), is_complete, same.len())
+        })
         .map_or("", |same| same[0].1);
     let mut positions: Vec<u16> =
         best.iter().map(|ballot| ballot.2).filter(|&position| position > 0).collect();
@@ -2729,6 +2742,24 @@ mod tests {
             ballot("Dragon Island"),
         ];
         assert_eq!(tally(ballots).unwrap().spelling, "Dragon Island");
+    }
+
+    #[test]
+    fn tally_keeps_the_article_reprints_drop() {
+        let ballots = |articles: usize| {
+            let named = |spelling| ("trial".to_string(), spelling, 0);
+            let mut ballots = vec![named("Trial"); 10 - articles];
+            ballots.extend(vec![named("The Trial"); articles]);
+            ballots
+        };
+        assert_eq!(tally(ballots(3)).unwrap().spelling, "The Trial");
+        assert_eq!(tally(ballots(1)).unwrap().spelling, "Trial");
+    }
+
+    #[test]
+    fn marketing_labels_are_not_part_of_a_title() {
+        let title = "The Twenty-Seventh City (Bestselling Backlist)";
+        assert_eq!(tidy_title(title), "The Twenty-Seventh City");
     }
 
     #[test]
