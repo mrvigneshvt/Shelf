@@ -679,6 +679,12 @@ every input (`fetch::layout`); `--dry-run` only reports what would change.
 | `release` | copies the build into `out/<release>`, puts translations and pooled themes into the segments, writes the merged `manifest.json` |
 | `web` | keeps the translated bios in `<work>/bios`, writes `books.bin` in parts and `books.json` (see "Website database"); the app files stay as they are |
 
+Phones and the website do not share a limit. Every catalogue is fitted to `BUDGET_BYTES` for
+phones; works without room go into `<lang>-web-<release>.bin`, and `<lang>-web-ranks-<release>.bin`
+ranks all works. No manifest lists these two, only the `pool` and `web` stages read them, and
+they stay in `stage/<release>/build`. Published works keep their place on phones, but where a
+full catalogue locks out new well read ones, the least read give up theirs.
+
 `--languages` builds only those catalogues: other languages' editions, titles and
 eligibility are skipped (faster, less RAM); `manifest.json` lists only them. `--rebase`
 starts every pack chain anew. Output does not depend on `--threads` or `--parallel`.

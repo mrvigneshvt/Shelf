@@ -619,21 +619,39 @@ impl Books<'_> {
         isbns: &OwnIsbns,
         titles: &FxHashMap<u32, Vec<(String, String)>>,
     ) -> Vec<Vec<u8>> {
-        let numbers: Vec<usize> = (0..self.editions.len()).collect();
-        let known: Vec<FxHashMap<u32, Extras>> =
-            parallel::run(&self.site.catalogues, threads(), |catalogue| {
-                let extras = self.site.extras.as_ref();
-                let found = extras.and_then(|extras| extras.extras(&catalogue.language));
-                let found = found.unwrap_or_default().into_iter();
-                found.map(|extras| (extras.work, extras)).collect()
-            });
+        let mut records = vec![Vec::new(); self.editions.len()];
+        for language in 0..self.site.catalogues.len() {
+            let is_own = |&number: &usize| self.editions[number].language == language;
+            let numbers: Vec<usize> = (0..self.editions.len()).filter(is_own).collect();
+            let found = self.language_details(language, &numbers, isbns, titles);
+            for (number, record) in numbers.into_iter().zip(found) {
+                records[number] = record;
+            }
+        }
+        records
+    }
+
+    /// The records of editions in one language. The extras of all languages would not fit
+    /// in memory together.
+    fn language_details(
+        &self,
+        language: usize,
+        numbers: &[usize],
+        isbns: &OwnIsbns,
+        titles: &FxHashMap<u32, Vec<(String, String)>>,
+    ) -> Vec<Vec<u8>> {
+        let catalogue = &self.site.catalogues[language];
+        let extras = self.site.extras.as_ref();
+        let found = extras.and_then(|extras| extras.extras(&catalogue.language));
+        let found = found.unwrap_or_default().into_iter();
+        let known: FxHashMap<u32, Extras> =
+            found.map(|extras| (extras.work, extras)).collect();
         let record = |&number: &usize| {
             let edition = &self.editions[number];
             let work = edition.book.work;
-            let catalogue = &self.site.catalogues[edition.language];
             let description = catalogue.description(work);
-            let extras = known[edition.language].get(&work);
-            let isbns = isbns.get(&(edition.language, work));
+            let extras = known.get(&work);
+            let isbns = isbns.get(&(language, work));
             let group = self.group_of[number];
             let is_first = self.members[group as usize][0] == number as u32;
             let titles = titles.get(&self.groups[group as usize]).filter(|_| is_first);
@@ -650,7 +668,7 @@ impl Books<'_> {
             record
         };
         let chunks =
-            in_parallel(&numbers, |chunk| chunk.iter().map(record).collect::<Vec<_>>());
+            in_parallel(numbers, |chunk| chunk.iter().map(record).collect::<Vec<_>>());
         chunks.into_iter().flatten().collect()
     }
 

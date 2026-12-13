@@ -4,7 +4,9 @@
 use crate::LANGUAGES;
 use crate::books::{ALIGNMENT, MAGIC, Sections, VERSION, sections};
 use crate::catalog::{SOURCE_LANGUAGES, detect_language};
-use crate::reader::{Catalogue, Ranks, Segment, Tag, current_segments};
+use crate::reader::{
+    Catalogue, Ranks, Segment, Tag, WEB_RANKS, current_segments, is_web, parse_name,
+};
 use crate::sidecar::{EXTRAS, PEOPLE, Person, Sidecar};
 use crate::translations::{Request, Translations, write_requests};
 use crate::works::Works;
@@ -109,6 +111,22 @@ pub fn manifest_entries(manifest: &serde_json::Value) -> Vec<(String, String, St
         .collect()
 }
 
+/// The files of a release that only the website reads, like `manifest_entries`.
+fn web_entries(directory: &Path) -> Vec<(String, String, String)> {
+    let files = std::fs::read_dir(directory).into_iter().flatten().flatten();
+    let names = files.map(|file| file.file_name().to_string_lossy().into_owned());
+    let mut entries: Vec<(String, String, String)> = names
+        .filter(|name| is_web(name))
+        .filter_map(|name| {
+            let (language, pack, _) = parse_name(&name)?;
+            let id = name.trim_end_matches(".bin").to_string();
+            Some((language.to_string(), pack.to_string(), id))
+        })
+        .collect();
+    entries.sort_unstable();
+    entries
+}
+
 fn open_catalogue(
     directory: &Path,
     code: &str,
@@ -120,7 +138,7 @@ fn open_catalogue(
         let path = directory.join(format!("{id}.bin"));
         let broken = || format!("{} is not a segment", path.display());
         match pack.as_str() {
-            "ranks" => ranks = Some(Ranks::map(&path).ok_or_else(broken)?),
+            "ranks" | WEB_RANKS => ranks = Some(Ranks::map(&path).ok_or_else(broken)?),
             _ => segments.push(Segment::map(&path).ok_or_else(broken)?),
         }
     }
@@ -215,7 +233,8 @@ impl Site {
     pub fn from_release(directory: &Path) -> Result<Site, String> {
         let manifest = read_manifest(directory)?;
         let month = manifest["month"].as_str().ok_or("manifest without month")?;
-        let entries = manifest_entries(&manifest);
+        let mut entries = manifest_entries(&manifest);
+        entries.extend(web_entries(directory));
         let listed = |code: &&str| entries.iter().any(|(language, ..)| language == code);
         let codes: Vec<&str> = LANGUAGES.into_iter().filter(listed).collect();
         let opened =
@@ -568,6 +587,7 @@ pub fn command(arguments: &[String]) {
 mod tests {
     use super::*;
     use crate::dumps::Authors;
+    use crate::reader::WEB;
     use crate::release::{Published, merged_manifest, write_manifest};
     use crate::segment::{self, Meta, Popularity, Work};
     use crate::sidecar::{Extras, extras_file, people_file};
@@ -811,6 +831,45 @@ mod tests {
             bios.map(|(code, bio)| (code.to_string(), bio))
         );
         assert_eq!(site.translated_titles(&directory)[1].1, text(13, "Momo, übersetzt"));
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn works_phones_have_no_room_for_are_on_the_website_only() {
+        let directory = release("website");
+        let english = crate::language_index("en");
+        let mut authors = Authors::default();
+        authors.add(HERBERT, "Frank Herbert");
+        let written = work(50, "A quiet harbour", &[HERBERT]);
+        let meta = Meta { language: english, pack: WEB, month: MONTH, base: MONTH };
+        let row = |id, score| Popularity {
+            id,
+            score,
+            readers: 0,
+            ratings: 0,
+            mean_rating: 0.0,
+            editions: 1,
+        };
+        let rows = [row(10, 90.0), row(50, 5.0)];
+        let files = [
+            (WEB, segment::segment(&meta, &[written], &[], &authors)),
+            (WEB_RANKS, segment::ranks(english, MONTH, &[written], &rows, &authors, &[])),
+        ];
+        for (pack, bytes) in files {
+            let name = format!("en-{pack}-{MONTH}.bin");
+            assert!(is_web(&name) && !is_web(&format!("en-core-{MONTH}.bin")));
+            std::fs::write(directory.join(name), bytes).unwrap();
+        }
+        let site = Site::from_release(&directory).unwrap();
+        for catalogue in
+            [&site.catalogues[0], &Catalogue::open(&directory, "en").unwrap()]
+        {
+            assert_eq!(catalogue.work_count(), 4);
+            assert_eq!(catalogue.book(50).unwrap().title, "A quiet harbour");
+            assert_eq!((catalogue.score(10), catalogue.score(50)), (90.0, 5.0));
+        }
+        let manifest = std::fs::read_to_string(directory.join("manifest.json")).unwrap();
+        assert!(!manifest.contains(WEB));
         std::fs::remove_dir_all(directory).unwrap();
     }
 

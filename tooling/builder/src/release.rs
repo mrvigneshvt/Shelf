@@ -353,7 +353,9 @@ pub fn select<'a>(
             Some(pack) => pack,
             None if fresh >= limit => continue,
             None if fresh < core_limit => CORE,
-            None => placed_pack(primary_pack(&book.tags), merged),
+            None => entry
+                .displaced
+                .unwrap_or_else(|| placed_pack(primary_pack(&book.tags), merged)),
         };
         fresh += usize::from(entry.sticky.is_none());
         chosen.push(Chosen { entry, book, pack, series: None });

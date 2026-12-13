@@ -2,7 +2,9 @@
 //! descriptions to translate and themes, patched into the release's own segments.
 
 use builder::catalog::{DESCRIPTION_MIN_SCORE, SOURCE_LANGUAGES, detect_language};
-use builder::reader::{Catalogue, Description, Ranks, Segment, parse_name};
+use builder::reader::{
+    Catalogue, Description, Ranks, Segment, WEB_RANKS, is_web, parse_name,
+};
 use builder::sidecar::{EXTRAS, Sidecar};
 use builder::translations::{Request, Translations, write_requests};
 use builder::works::Works;
@@ -203,14 +205,14 @@ fn read_themes(path: &Path) -> HashMap<u32, Vec<u16>> {
     .collect()
 }
 
-fn ranks(directory: &Path, code: &str) -> Option<Ranks> {
+fn ranks(directory: &Path, code: &str, wanted: &str) -> Option<Ranks> {
     let files = std::fs::read_dir(directory).ok()?.flatten().map(|entry| entry.path());
     let mut found: Vec<_> = files
         .filter(|path| {
             let name =
                 path.file_name().and_then(|name| name.to_str()).unwrap_or_default();
             parse_name(name)
-                .is_some_and(|(language, pack, _)| language == code && pack == "ranks")
+                .is_some_and(|(language, pack, _)| language == code && pack == wanted)
         })
         .collect();
     found.sort();
@@ -284,13 +286,18 @@ fn update_manifest(path: &Path, file: &str, bytes: &[u8]) {
     std::fs::write(path, text).expect("write manifest");
 }
 
-/// Adds stored translations and the themes pooled in `pool` to the segments of language
-/// `code` in `directory` and updates its `manifest-<language>.json`.
-pub fn patch(directory: &Path, code: &str, pool: &Path) {
+/// Adds stored translations and the themes pooled in `pool` to the packs of language `code`
+/// in `directory`, those of phones or the one of the website, and updates its
+/// `manifest-<language>.json`.
+pub fn patch(directory: &Path, code: &str, pool: &Path, for_web: bool) {
+    let wanted_ranks = if for_web { WEB_RANKS } else { "ranks" };
+    let Some(ranks) = ranks(directory, code, wanted_ranks) else {
+        assert!(for_web, "{code}: no ranks");
+        return;
+    };
     let translations =
         Translations::load(&directory.join(format!("translations-{code}.bin")));
     let themes = read_themes(&pool.join(format!("themes-{code}.tsv")));
-    let ranks = ranks(directory, code).expect("ranks segment");
     let supplements = Supplements {
         language: language_index(code),
         ranks: &ranks,
@@ -310,7 +317,7 @@ pub fn patch(directory: &Path, code: &str, pool: &Path) {
         let Some((language, pack, _)) = parse_name(&name) else {
             continue;
         };
-        if language != code || pack == "ranks" {
+        if language != code || pack == wanted_ranks || is_web(&name) != for_web {
             continue;
         }
         let segment = Segment::open(&path).expect("read segment");

@@ -21,7 +21,7 @@
 use crate::{Build, qa, supplement};
 use builder::fetch::{self, Layout};
 use builder::libraries::{SHARED_LANGUAGES, Source};
-use builder::reader::parse_name;
+use builder::reader::{is_web, parse_name};
 use builder::works::Works;
 use builder::{Built, LANGUAGE_COUNT, LANGUAGES, parallel, release, sidecar, unify};
 use builder::{language_index, translations, web};
@@ -499,7 +499,7 @@ fn release(run: &Run, output: &Path) {
     let built = |path: &PathBuf| {
         let name = file_name(path);
         let kept = ["state-", "manifest-"].iter().any(|kind| name.starts_with(kind));
-        parse_name(&name).is_some() || kept
+        parse_name(&name).is_some() && !is_web(&name) || kept
     };
     let translated = |path: &PathBuf| {
         let name = file_name(path);
@@ -512,7 +512,7 @@ fn release(run: &Run, output: &Path) {
     let copied: Vec<PathBuf> = build_files.chain(translations).chain(sidecars).collect();
     parallel::run(&copied, parallel::threads(), |path| copy(path, output));
     parallel::run(&codes, parallel::threads(), |code| {
-        supplement::patch(output, code, &pool)
+        supplement::patch(output, code, &pool, false)
     });
     let manifest = release::merged_manifest(output, &codes);
     std::fs::write(output.join("manifest.json"), manifest).expect("write manifest");
@@ -571,6 +571,14 @@ fn web(run: &Run, output: &Path) {
         link(&path, &view.join(file_name(&path)));
     }
     completed(&view, &run.previous());
+    let website = files(&run.stage("build")).into_iter();
+    let website = website.filter(|path| is_web(&file_name(path)));
+    website.for_each(|path| copy(&path, &view));
+    let pool = run.stage("pool");
+    parallel::run(&run.codes(), run.parallel, |code| {
+        supplement::patch(&view, code, &pool, true)
+    });
+    release_memory();
     let built = web::build(&view, output, &run.bios());
     built.unwrap_or_else(|error| panic!("web database: {error}"));
     std::fs::remove_dir_all(&view).expect("remove release view");

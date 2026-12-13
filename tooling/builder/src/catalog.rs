@@ -1757,6 +1757,8 @@ pub struct Entry {
     pub series_position: u16,
     pub score: f32,
     pub sticky: Option<u8>,
+    /// The pack of a published work that gave up its place, where it returns if it fits.
+    pub displaced: Option<u8>,
     local_title: bool,
 }
 
@@ -2013,6 +2015,7 @@ impl<'a> Resolver<'a> {
             series_position,
             score: book.scores[self.language],
             sticky: None,
+            displaced: None,
             local_title: !local.is_empty(),
         }
     }

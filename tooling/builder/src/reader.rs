@@ -906,6 +906,15 @@ fn current_chain(chain: Vec<Segment>) -> Vec<Segment> {
     chain.into_iter().filter(current).collect()
 }
 
+/// The works phones have no room for and the ranks of all works. Only the website reads
+/// them: no manifest lists them.
+pub const WEB: &str = "web";
+pub const WEB_RANKS: &str = "web-ranks";
+
+pub fn is_web(name: &str) -> bool {
+    parse_name(name).is_some_and(|(_, pack, _)| [WEB, WEB_RANKS].contains(&pack))
+}
+
 pub fn current_segments(segments: Vec<Segment>) -> Vec<Segment> {
     let mut chains: Vec<(String, Vec<Segment>)> = Vec::new();
     for segment in segments {
@@ -1044,10 +1053,11 @@ impl Catalogue {
         }
     }
 
-    /// The current chain of every pack plus the newest ranks in `directory`, like the app.
+    /// The current chain of every pack plus the newest ranks in `directory`, like the app,
+    /// and the works only the website has if they are there.
     pub fn open(directory: &Path, language: &str) -> std::io::Result<Catalogue> {
         let mut segments = Vec::new();
-        let mut ranks: Vec<(String, std::path::PathBuf)> = Vec::new();
+        let mut ranks: Vec<(bool, String, std::path::PathBuf)> = Vec::new();
         for entry in std::fs::read_dir(directory)? {
             let path = entry?.path();
             let name =
@@ -1058,14 +1068,16 @@ impl Catalogue {
             if code != language {
                 continue;
             }
-            if pack == "ranks" {
-                ranks.push((release.to_string(), path.clone()));
+            if pack == "ranks" || pack == WEB_RANKS {
+                ranks.push((pack == WEB_RANKS, release.to_string(), path.clone()));
                 continue;
             }
             segments.extend(Segment::open(&path));
         }
-        let newest = ranks.into_iter().max_by(|a, b| release_order(&a.0, &b.0));
-        let ranks = newest.and_then(|(_, path)| Ranks::open(&path));
+        let newest = ranks
+            .into_iter()
+            .max_by(|a, b| a.0.cmp(&b.0).then_with(|| release_order(&a.1, &b.1)));
+        let ranks = newest.and_then(|(.., path)| Ranks::open(&path));
         Ok(Catalogue::new(language, current_segments(segments), ranks))
     }
 

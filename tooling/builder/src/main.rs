@@ -3,6 +3,7 @@ mod run;
 mod supplement;
 
 use builder::language_index;
+use builder::reader::{WEB, WEB_RANKS};
 use builder::union;
 use builder::{Built, LANGUAGE_COUNT, LANGUAGES, catalog, dumps, enrichment};
 use builder::{
@@ -39,8 +40,9 @@ const CORE_WORKS: usize = 20_000;
 const ESTIMATED_BYTES_PER_WORK: usize = 70;
 const FITTING_ROUNDS: usize = 7;
 const DISPLACING_ROUNDS: usize = 3;
-/// Well read works have descriptions and more ISBNs, so they take the room of several.
-const DISPLACED_PER_WORK: usize = 3;
+/// Part of the published works that makes way at once: a full catalogue is over its budget
+/// and has to get below `FILL_TARGET` before anything new fits.
+const DISPLACED_SHARE: usize = 30;
 const PAGES_FILE_BYTES: usize = 25 * 1024 * 1024;
 const FILL_TARGET: f64 = 0.985;
 const FILLED_ENOUGH: f64 = 0.97;
@@ -309,27 +311,25 @@ fn is_well_read(entry: &Entry) -> bool {
     entry.score >= DESCRIPTION_MIN_SCORE
 }
 
-/// Takes the `count` least read works of the release before out of `entries`.
-fn displace(entries: &mut Vec<Entry>, count: usize) {
+/// Gives up the places of the `count` least read works of the release before. They are
+/// new ones from then on, which only fit after better read ones.
+fn displace(entries: &mut [Entry], count: usize) {
     let is_weak = |entry: &Entry| entry.sticky.is_some() && !is_well_read(entry);
     let weak = entries.iter().enumerate().filter(|(_, entry)| is_weak(entry));
     let mut weak: Vec<(usize, f32)> =
         weak.map(|(index, entry)| (index, entry.score)).collect();
     weak.sort_by(|a, b| a.1.total_cmp(&b.1).then(b.0.cmp(&a.0)));
-    let displaced: HashSet<usize> =
-        weak.into_iter().take(count).map(|(index, _)| index).collect();
-    let mut index = 0;
-    entries.retain(|_| {
-        index += 1;
-        !displaced.contains(&(index - 1))
-    });
+    for (index, _) in weak.into_iter().take(count) {
+        entries[index].displaced = entries[index].sticky.take();
+    }
 }
 
 /// Fits a catalogue. Published works stay, but where they leave no room for new well read
 /// ones the least read make way.
-fn fit_well_read(job: &Job, entries: &mut Vec<Entry>) -> (usize, usize, Merged) {
+fn fit_well_read(job: &Job, entries: &mut [Entry]) -> (usize, usize, Merged) {
     let is_wanted = |entry: &&Entry| entry.sticky.is_none() && is_well_read(entry);
     let wanted = entries.iter().filter(is_wanted).count();
+    let published = entries.iter().filter(|entry| entry.sticky.is_some()).count();
     let mut fitted = fit(job, entries);
     for _ in 0..DISPLACING_ROUNDS {
         let missing = wanted.saturating_sub(fitted.0);
@@ -337,7 +337,7 @@ fn fit_well_read(job: &Job, entries: &mut Vec<Entry>) -> (usize, usize, Merged) 
             break;
         }
         eprintln!("{}: no room for {missing} well read works", LANGUAGES[job.language]);
-        displace(entries, DISPLACED_PER_WORK * missing);
+        displace(entries, published / DISPLACED_SHARE);
         fitted = fit(job, entries);
     }
     fitted
@@ -475,7 +475,7 @@ fn build_language(job: &Job) -> Option<Vec<Published>> {
         .map(|(pack, bytes)| publish(job, PACKS[pack], bytes))
         .collect();
     published.push(publish(job, "ranks", &ranks(job, &placed)));
-    timed(&format!("{code} sidecars"), || write_sidecars(job, &placed));
+    timed(&format!("{code} website"), || write_website(job, &entries, &tracked));
     let state = State {
         base: job.base.to_string(),
         taxonomy: tags::fingerprint(),
@@ -484,6 +484,35 @@ fn build_language(job: &Job) -> Option<Vec<Published>> {
     };
     state.save(&job.output.join(format!("state-{}.bin", LANGUAGES[language])));
     Some(published)
+}
+
+/// Writes what only the website reads: the works phones have no room for, the ranks of all
+/// works and their sidecars.
+fn write_website(job: &Job, entries: &[Entry], on_phones: &[Tracked]) {
+    let nothing_merged = [false; PACKS.len()];
+    let selection = release::select(entries, job.books, usize::MAX, 0, &nothing_merged);
+    let placed = placed_works(job, &selection);
+    write_sidecars(job, &placed);
+    let is_on_phones = |work: &Work| {
+        on_phones.binary_search_by_key(&work.id, |known| known.work).is_ok()
+    };
+    let works = placed.iter().map(|placed| placed.work);
+    let works: Vec<Work> = works.filter(|work| !is_on_phones(work)).collect();
+    if works.is_empty() {
+        return;
+    }
+    let (language, month) = (job.language, job.month);
+    let meta = Meta { language, pack: WEB, month, base: month };
+    let files = [
+        (WEB, segment::segment(&meta, &works, &[], job.authors)),
+        (WEB_RANKS, ranks(job, &placed)),
+    ];
+    for (pack, bytes) in files {
+        let file = format!("{}-{pack}-{month}.bin", LANGUAGES[language]);
+        eprintln!("{file}: {} bytes", bytes.len());
+        std::fs::write(job.output.join(&file), bytes)
+            .unwrap_or_else(|error| panic!("write {file}: {error}"));
+    }
 }
 
 fn language_code(code: &str) -> String {
@@ -1067,13 +1096,20 @@ mod tests {
             entry(3, 155.0, Some(1)),
             entry(4, 150.0, None),
         ];
-        displace(&mut entries, 1);
-        let books = |entries: &[Entry]| -> Vec<usize> {
-            entries.iter().map(|entry| entry.book).collect()
+        let kept = |entries: &[Entry]| -> Vec<usize> {
+            let kept = entries.iter().filter(|entry| entry.sticky.is_some());
+            kept.map(|entry| entry.book).collect()
         };
-        assert_eq!(books(&entries), [0, 1, 2, 4]);
+        displace(&mut entries, 1);
+        assert_eq!(kept(&entries), [0, 2]);
         displace(&mut entries, 9);
-        assert_eq!(books(&entries), [0, 1, 4]);
+        assert_eq!(kept(&entries), [0]);
+        assert_eq!((entries[3].displaced, entries[4].displaced), (Some(1), None));
+        let books: Vec<Book> = (0..5).map(|_| Book::default()).collect();
+        let selection = release::select(&entries, &books, 3, 0, &[false; PACKS.len()]);
+        let packs: Vec<u8> = selection.chosen.iter().map(|chosen| chosen.pack).collect();
+        assert_eq!(packs[0], 1);
+        assert_eq!(packs[2..], [1, 1], "displaced works return to their pack");
     }
 
     #[test]
