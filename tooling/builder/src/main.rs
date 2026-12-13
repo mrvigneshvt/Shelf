@@ -966,6 +966,8 @@ fn scan_group(
         tags::fill_author_tags(&mut books);
         tags::rank_themes(&mut books);
     }
+    let wikidata = &base.enrichment.wikidata;
+    wikidata.find_original_years(&mut books, &titles, &base.authors);
     Group { titles, isbns, states, books, details, renamed, people }
 }
 

@@ -1,9 +1,9 @@
 use crate::catalog;
-use crate::dumps::{self, Authors, Book};
+use crate::dumps::{self, Authors, Book, Titles};
 use crate::libraries::{clean, is_open_library, match_key, normalized_name, writer_key};
 use crate::tags;
 use std::cmp::Reverse;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader};
 use std::path::Path;
 
@@ -36,6 +36,8 @@ pub struct Wikidata {
     pub works: HashMap<u32, WikidataWork>,
     pub authors: HashMap<u32, Vec<String>>,
     pub author_labels: HashMap<u32, Vec<(String, String)>>,
+    /// Publication years by Open Library author and `title_key`.
+    written: HashMap<(u32, String), u16>,
 }
 
 #[derive(Clone, Default)]
@@ -114,6 +116,34 @@ fn series_rows(path: &Path, items: &mut HashMap<u32, WikidataWork>) {
     }
 }
 
+/// Years of the works of known authors, which need no link to Open Library of their own.
+/// Titles an author used for several works prove nothing.
+fn written_years(path: &Path) -> HashMap<(u32, String), u16> {
+    let mut found: HashMap<(u32, String), (u32, u16)> = HashMap::new();
+    let Ok(file) = std::fs::File::open(path) else {
+        eprintln!("{}: missing, skipped", path.display());
+        return HashMap::new();
+    };
+    for line in BufReader::new(file).lines().map_while(Result::ok) {
+        let mut fields = line.split('\t');
+        let item = fields.next().and_then(item_number);
+        let (title, _) = literal(fields.next().unwrap_or_default());
+        let (author, _) = literal(fields.next().unwrap_or_default());
+        let year = dumps::year_of(fields.next().unwrap_or_default());
+        let Some((item, author)) = item.zip(open_library_id(author, 'A')) else {
+            continue;
+        };
+        let key = (author, catalog::title_key(&clean(title), &[]));
+        if year == 0 || key.1.is_empty() {
+            continue;
+        }
+        let known = found.entry(key).or_insert((item, year));
+        known.1 = if known.0 == item { known.1.min(year) } else { 0 };
+    }
+    let years = found.into_iter().filter(|(_, (_, year))| *year > 0);
+    years.map(|(key, (_, year))| (key, year)).collect()
+}
+
 fn open_library_id(text: &str, kind: char) -> Option<u32> {
     text.strip_prefix("OL")?.strip_suffix(kind)?.parse().ok()
 }
@@ -169,6 +199,7 @@ impl Wikidata {
                 linked.year = year;
             }
         });
+        wikidata.written = written_years(&directory.join("written.tsv"));
         series_rows(&directory.join("series.tsv"), &mut items);
         let rank = |linked: &WikidataWork| (linked.labels.len(), Reverse(linked.item));
         for (item, ids) in works {
@@ -237,6 +268,45 @@ impl Wikidata {
             let year = self.works.get(&book.work).map_or(0, |linked| linked.year);
             let is_first = book.first_edition == 0 || year <= book.first_edition;
             if year > 0 && is_first {
+                book.year = year;
+            }
+        }
+    }
+
+    /// Takes earlier years from works with the same author and a title of the book, which
+    /// Open Library and libraries often only have as a reprint or translation.
+    pub fn find_original_years(
+        &self,
+        books: &mut [Book],
+        titles: &Titles,
+        authors: &Authors,
+    ) {
+        let ids = self.written.keys().map(|(author, _)| *author);
+        let aliases: HashMap<u32, Vec<u32>> = ids
+            .collect::<HashSet<u32>>()
+            .into_iter()
+            .fold(HashMap::new(), |mut aliases, id| {
+                aliases.entry(authors.canonical(id)).or_insert_with(Vec::new).push(id);
+                aliases
+            });
+        for book in books.iter_mut().filter(|book| !self.works.contains_key(&book.work)) {
+            let Some(ids) = book.authors.first().and_then(|id| aliases.get(id)) else {
+                continue;
+            };
+            let local = titles.of(book.work).iter().map(|record| titles.title(record));
+            let named = std::iter::once(book.title.as_str()).chain(local);
+            let keys: HashSet<String> =
+                named.map(|title| catalog::title_key(title, &[])).collect();
+            let found = ids.iter().flat_map(|&id| {
+                keys.iter().filter_map(move |key| self.written.get(&(id, key.clone())))
+            });
+            let birth = book.authors.first().and_then(|&id| authors.get(id));
+            let birth = birth.map_or(0, |author| author.birth);
+            let possible = found.filter(|&&year| dumps::could_write(year, birth));
+            let Some(&year) = possible.min() else {
+                continue;
+            };
+            if book.year == 0 || year < book.year {
                 book.year = year;
             }
         }
@@ -382,6 +452,47 @@ mod tests {
         let book = GutenbergBook { id: 1342, ..GutenbergBook::default() };
         let matched = match_gutenberg(&[book], &[], &Authors::default(), &wikidata);
         assert_eq!(matched.keys().collect::<Vec<_>>(), [&5]);
+    }
+
+    #[test]
+    fn works_of_an_author_with_the_same_title_tell_the_original_year() {
+        let path = std::env::temp_dir().join(format!("written-{}", std::process::id()));
+        let row = |item: u32, title: &str, author: u32, year: u16| {
+            format!(
+                "<{ENTITY}{item}>\t\"{title}\"@en\t\"OL{author}A\"\t{year}-01-01T00:00:00Z\n"
+            )
+        };
+        let rows = [
+            row(1, "The Quiet Harbour", 7, 1925),
+            row(1, "Le port tranquille", 7, 1925),
+            row(2, "Poems", 7, 1910),
+            row(3, "Poems", 7, 1930),
+        ];
+        std::fs::write(&path, rows.concat()).unwrap();
+        let wikidata = Wikidata { written: written_years(&path), ..Wikidata::default() };
+        std::fs::remove_file(path).unwrap();
+
+        let mut titles = Titles::default();
+        titles.add((2, 0), "Le port tranquille", ("", 0), 1974);
+        titles.sort();
+        let book = |work, author, title: &str, year| Book {
+            work,
+            title: title.to_string(),
+            authors: vec![author],
+            year,
+            ..Book::default()
+        };
+        let mut books = [
+            book(1, 7, "Quiet Harbour", 1974),
+            book(2, 7, "Der Hafen", 1974),
+            book(3, 8, "The Quiet Harbour", 1974),
+            book(4, 7, "Poems", 1974),
+            book(5, 7, "The Quiet Harbour", 1924),
+        ];
+        wikidata.find_original_years(&mut books, &titles, &Authors::default());
+        let years = books.each_ref().map(|book| book.year);
+        assert_eq!(years, [1925, 1925, 1974, 1974, 1924]);
+        assert!(!dumps::could_write(1925, 1920));
     }
 
     #[test]

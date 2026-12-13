@@ -508,8 +508,13 @@ fn launch_year(first: u16, years: &[u16]) -> u16 {
     later.find(|&year| named(year) >= LAUNCH_EDITIONS).unwrap_or(first)
 }
 
+/// Whether an author born in `birth`, 0 if unknown, was old enough to write.
+pub fn could_write(year: u16, birth: u16) -> bool {
+    birth == 0 || year >= birth + 10
+}
+
 fn work_year(years: &[u16], birth: u16) -> u16 {
-    let possible = |year: &&u16| **year > 0 && (birth == 0 || **year >= birth + 10);
+    let possible = |year: &&u16| **year > 0 && could_write(**year, birth);
     years.iter().filter(possible).min().copied().unwrap_or(0)
 }
 
@@ -645,6 +650,8 @@ struct AuthorEntry {
 
 #[derive(Default)]
 struct Names {
+    /// The people a record naming several stands for.
+    groups: HashMap<u32, Vec<u32>>,
     text: String,
     entries: Vec<AuthorEntry>,
     library: HashMap<u32, AuthorEntry>,
@@ -715,6 +722,12 @@ impl Authors {
         self.names.canonical(id)
     }
 
+    /// The people a record stands for, almost always one.
+    fn people(&self, id: u32) -> Vec<u32> {
+        let group = self.names.groups.get(&id).cloned().unwrap_or_else(|| vec![id]);
+        group.into_iter().map(|id| self.canonical(id)).collect()
+    }
+
     pub fn add(&mut self, id: u32, name: &str) {
         let names = Arc::get_mut(&mut self.names).expect("no localized views");
         let entry = names.entry(name, 0);
@@ -756,11 +769,24 @@ fn is_corporate(author: &Value) -> bool {
     text(author, "entity_type") == "org" && text(author, "personal_name").is_empty()
 }
 
+/// The names in a record of several people, like `Anna Berg, Emil Falk; Olaf Dahl`. Full
+/// names only: `Falk, Emil` and `Emil Falk, Jr.` are one person.
+fn crowded_names(name: &str) -> Vec<String> {
+    let parts = name.split([',', ';', '/']).map(str::trim);
+    let parts: Vec<&str> = parts.filter(|part| !part.is_empty()).collect();
+    let is_full = |part: &&str| part.contains(' ');
+    if parts.len() < 2 || !parts.iter().all(is_full) {
+        return Vec::new();
+    }
+    parts.into_iter().map(libraries::normalized_name).collect()
+}
+
 struct AuthorRecord {
     id: u32,
     name: String,
     birth: u16,
     key: String,
+    crowd: Vec<String>,
     wikidata: String,
     quality: libraries::SpellingQuality,
 }
@@ -770,7 +796,8 @@ fn author_record(line: &[u8]) -> Option<AuthorRecord> {
     if is_corporate(&author) {
         return None;
     }
-    let name = libraries::normalized_name(latin_name(&author)?);
+    let written = latin_name(&author)?;
+    let name = libraries::normalized_name(written);
     if name.is_empty() {
         return None;
     }
@@ -779,6 +806,7 @@ fn author_record(line: &[u8]) -> Option<AuthorRecord> {
         id: ol_id(field(line, 1))?,
         birth: year_of(text(&author, "birth_date")),
         key: libraries::name_key(&name),
+        crowd: crowded_names(written),
         wikidata: wikidata.unwrap_or_default().to_string(),
         quality: libraries::spelling_quality(&name),
         name,
@@ -794,6 +822,7 @@ pub fn authors(source: &str, redirects: &Redirects) -> Authors {
     let mut firsts: HashMap<u64, (u32, libraries::SpellingQuality)> = HashMap::new();
     let mut births: HashMap<u64, Option<u16>> = HashMap::new();
     let mut linked: HashMap<String, Vec<AuthorRecord>> = HashMap::new();
+    let mut crowds: Vec<(u32, Vec<String>)> = Vec::new();
     scan(source, "authors", author_record, |author| {
         let AuthorRecord { id, birth, quality, ref name, ref key, .. } = author;
         if !key.is_empty() {
@@ -813,6 +842,9 @@ pub fn authors(source: &str, redirects: &Redirects) -> Authors {
         }
         let entry = names.entry(name, birth);
         *slot(&mut names.entries, id) = entry;
+        if !author.crowd.is_empty() {
+            crowds.push((id, author.crowd.clone()));
+        }
         if !author.wikidata.is_empty() {
             linked.entry(author.wikidata.clone()).or_default().push(author);
         }
@@ -854,6 +886,19 @@ pub fn authors(source: &str, redirects: &Redirects) -> Authors {
             {
                 names.join(namesake, best.id);
             }
+        }
+    }
+    for (id, crowd) in crowds {
+        let known = |name: &String| {
+            let key = libraries::name_key(name);
+            let undated = firsts.get(&identity(&key, 0));
+            let only = births.get(&identity(&key, 0)).copied().flatten();
+            let dated = only.and_then(|birth| firsts.get(&identity(&key, birth)));
+            dated.or(undated).map(|&(person, _)| person).filter(|&person| person != id)
+        };
+        let people: Option<Vec<u32>> = crowd.iter().map(known).collect();
+        if let Some(people) = people {
+            names.groups.insert(id, people);
         }
     }
     Authors { names: Arc::new(names), local: HashMap::new() }
@@ -1660,7 +1705,7 @@ fn author_ids(work: &Value, authors: &Authors) -> Vec<u32> {
     });
     let known = keys
         .filter_map(|key| ol_id(key.as_bytes()))
-        .map(|id| authors.canonical(id))
+        .flat_map(|id| authors.people(id))
         .filter(|&id| authors.get(id).is_some());
     let mut ids: Vec<u32> = Vec::new();
     let name = |id: u32| authors.get(id).map_or("", |author| author.name);
@@ -1947,6 +1992,32 @@ mod tests {
         let authors = authors(&directory.to_string_lossy(), &Redirects::default());
         let canonical: Vec<u32> = (1..=14).map(|id| authors.canonical(id)).collect();
         assert_eq!(canonical, [1, 1, 3, 3, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn records_of_several_known_people_stand_for_each_of_them() {
+        let directory =
+            std::env::temp_dir().join(format!("crowds-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let line = |id: u32, name: &str| {
+            let author = serde_json::json!({"name": name});
+            format!("/type/author\t/authors/OL{id}A\t1\t2026-11-30\t{author}\n")
+        };
+        let lines = [
+            line(1, "Anna Berg"),
+            line(2, "Emil Falk"),
+            line(3, "Anna Berg, Emil Falk"),
+            line(4, "Anna Berg/ Nobody Known"),
+            line(5, "Falk, Emil"),
+            line(6, "Emil Falk, Jr."),
+        ];
+        write_dump(&directory, "authors", &lines);
+        let authors = authors(&directory.to_string_lossy(), &Redirects::default());
+        assert_eq!(authors.people(3), [1, 2]);
+        assert_eq!(authors.people(4), [4]);
+        assert_eq!(authors.people(5), authors.people(2));
+        assert_eq!(authors.people(6).len(), 1);
         std::fs::remove_dir_all(directory).unwrap();
     }
 

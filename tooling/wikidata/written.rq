@@ -1,0 +1,11 @@
+PREFIX wdt: <http://www.wikidata.org/prop/direct/>
+PREFIX wd: <http://www.wikidata.org/entity/>
+PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+SELECT DISTINCT ?item ?value ?author ?published WHERE {
+  VALUES ?kind {
+    wd:Q7725634 wd:Q8261 wd:Q571 wd:Q47461344 wd:Q149537 wd:Q25379 wd:Q1279564 wd:Q12765855
+    wd:Q35760 wd:Q196600 wd:Q1667921 wd:Q277759 wd:Q21198342 wd:Q1004 wd:Q725377 wd:Q8274
+    wd:Q112983 wd:Q36279 wd:Q4184 wd:Q20540385 wd:Q193495 wd:Q23622
+  }
+  ?item wdt:P31 ?kind ; wdt:P50/wdt:P648 ?author ; wdt:P577 ?published ; rdfs:label ?value .
+}
