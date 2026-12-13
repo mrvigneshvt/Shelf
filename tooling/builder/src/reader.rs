@@ -24,7 +24,6 @@ type Block = Arc<Vec<u8>>;
 pub enum Data {
     Owned(Vec<u8>),
     Mapped(memmap2::Mmap),
-    Shared(Arc<memmap2::Mmap>, Range<usize>),
 }
 
 impl Data {
@@ -44,7 +43,6 @@ impl std::ops::Deref for Data {
         match self {
             Data::Owned(bytes) => bytes,
             Data::Mapped(mapped) => mapped,
-            Data::Shared(mapped, range) => &mapped[range.clone()],
         }
     }
 }

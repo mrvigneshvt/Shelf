@@ -1,3 +1,4 @@
+pub mod books;
 pub mod catalog;
 pub mod cyrillic;
 pub mod dumps;

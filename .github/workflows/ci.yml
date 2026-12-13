@@ -100,8 +100,8 @@ jobs:
           cargo fmt --check
           cargo clippy --locked --all-targets -- -D warnings
           cd ../server
-          cargo fmt --all --check
-          cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
+          cargo fmt --check
+          cargo clippy --locked --all-targets -- -D warnings
           cd ../lab
           cargo fmt --check
           cargo clippy --locked --all-targets -- -D warnings
@@ -110,7 +110,7 @@ jobs:
         if: matrix.check == 'test'
         run: |
           cargo test --locked --manifest-path tooling/builder/Cargo.toml
-          cargo test --locked --workspace --manifest-path tooling/server/Cargo.toml
+          cargo test --locked --manifest-path tooling/server/Cargo.toml
           cargo test --locked --manifest-path tooling/lab/Cargo.toml
 
   scan:

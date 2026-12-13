@@ -1,1 +1,1 @@
-<b>{% if other.link.is_empty() %}{{ other.language }}{% else %}<a href={{ other.link }}>{{ other.language }}</a>{% endif %}</b>{% if !other.title.is_empty() %}: {{ other.title }}{% endif %}
+<b>{% if other.link.is_empty() %}{{ other.language() }}{% else %}<a href={{ other.link }}>{{ other.language() }}</a>{% endif %}</b>{% if !other.title.is_empty() %}: {{ other.title }}{% endif %}

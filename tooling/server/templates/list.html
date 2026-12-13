@@ -2,4 +2,4 @@
 {% block title %}{{ name }}: {{ kind }} – Shelf{% endblock %}
 {% block description %}{{ name }}: {{ note }}.{% endblock %}
 {% block head %}<link rel=canonical href="https://shlf.bid{{ link }}">{% endblock %}
-{% block body %}<main><h1>{{ name }}</h1><p class=muted>{{ note }}</p><ol class=ranked style="counter-reset:rank {{ start - 1 }}">{% include "rows.html" %}</ol>{% include "pager.html" %}</main>{% endblock %}
+{% block body %}<main><h1>{{ name }}</h1><p class=muted>{{ note }}</p><ol class=ranked style="counter-reset:rank {{ start }}">{% include "rows.html" %}</ol>{% include "pager.html" %}</main>{% endblock %}

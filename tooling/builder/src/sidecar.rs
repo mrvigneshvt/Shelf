@@ -150,7 +150,7 @@ impl Links {
 }
 
 impl Extras {
-    fn encode(&self) -> Vec<u8> {
+    pub(crate) fn encode(&self) -> Vec<u8> {
         let mut buffer = Vec::new();
         put_pairs(&mut buffer, &self.descriptions);
         put_texts(&mut buffer, &self.identifiers);

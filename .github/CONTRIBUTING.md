@@ -9,7 +9,7 @@ shipping your own build is fine too; the MIT license asks only for attribution.
 |---|---|
 | `android/` | JDK 25, Android SDK 37. `./gradlew assembleGithubDebug` |
 | `tooling/builder/` | Rust stable. `cargo build --release` |
-| `tooling/server/` | Rust stable, `nasm`. `cargo test --workspace` |
+| `tooling/server/` | Rust stable, `nasm`. `cargo test` |
 | `tooling/` | Python 3.11+ |
 
 Open `android/` in Android Studio for the app; the repo root works for everything else.
@@ -20,8 +20,8 @@ Open `android/` in Android Studio for the app; the repo root works for everythin
 2. Keep the change focused; one topic per pull request.
 3. Run `./gradlew lintGithubDebug testGithubDebugUnitTest` in `android/`,
    `cargo fmt --check && cargo clippy && cargo test` in `tooling/builder/`, or
-   `cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings &&
-   cargo test --workspace` in `tooling/server/`.
+   `cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test` in
+   `tooling/server/`.
 4. Update `README.md` (users) or this file (internals) when behaviour or layout changes.
 5. Open the pull request and describe what changed and how you tested it.
 
@@ -443,12 +443,12 @@ Version 2 appends u32 count + (u32 alias, u32 author) pairs; version 1 still rea
 in one catalogue only are left out (unified id = local id).
 
 The builder crate is a library (`src/lib.rs`: every module, `LANGUAGES`) plus a thin CLI
-(`src/main.rs`: build orchestration; `run.rs`: the stages of a release; `qa.rs`). The server takes it
-as a path dependency, readers for serving and writers for its test fixture: `reader.rs`
+(`src/main.rs`: build orchestration; `run.rs`: the stages of a release; `qa.rs`). The server does
+not use it, only the database that `books.rs` writes (see "Website database"). `reader.rs`
 reads SHLF v2 like `Segment.kt`/`Catalogue.kt` (records, terms, ranks, ISBNs, covers,
 descriptions, completions, tombstones, chains like `Packs.kt`), `search.rs` holds the
 shared tokenizer, ranks like `Search.kt` and `search_all` (every catalogue in parallel,
-merged by unified id, best score, best scoring book first; used by `qa` and the server),
+merged by unified id, best score, best scoring book first; used by `qa`),
 `works.rs` reads/writes `works.bin`, `sidecar.rs` reads and writes the sidecars.
 
 Local check (2026-10-31 Open Library and library dumps; works = placed in packs):
@@ -465,6 +465,137 @@ Local check (2026-10-31 Open Library and library dumps; works = placed in packs)
 
 Brackets: before the guards. Wikidata links 87,983 OL works and 293,514 authors;
 Gutenberg matches ≈ 2,000 works.
+
+## Website database
+
+`books.bin` holds every catalogue in one file made for lookups: nothing has to be unpacked
+or built in memory, so a program can map it and answer a search in well under a
+millisecond. `builder web` writes it (`src/books.rs`), the server reads it
+(`tooling/server/src/books.rs`). It is open data like the rest of a release:
+
+```sh
+base=https://dl.shlf.bid/catalogue-2026-12-12
+curl -O $base/books.json
+jq -r '.parts[]' books.json | xargs -P 8 -I{} curl -sO $base/{}
+```
+
+**Parts.** The file comes as `books.bin.000`, `books.bin.001`, … of 25 MiB, the most
+Cloudflare Pages takes. `books.json` is written and uploaded last: `format` (3), `release`,
+`size` and `sha256` of the whole file, and `parts` in order. The parts are simply cut, so
+`cat books.bin.* > books.bin` gives the whole. Their size is a multiple of the memory page,
+so they can also be mapped directly one behind the other.
+
+**Layout.** Little endian. `SHWB`, u32 version (3), u32 section count, then per section a
+24 byte NUL padded name, u64 offset and u64 length. Sections start at multiples of 8. Most
+are arrays of fixed-width rows: row `n` starts at `offset + n * row size`. A section
+`x_starts` (u32) cuts another one into lists: list `n` is items `starts[n]` to
+`starts[n + 1]`. A *varint* has 7 bits per byte, lowest first, the top bit set on all but the
+last. A *text* is a varint length and UTF-8, *numbers* are a varint count and that many
+varints, *texts* and *pairs* a varint count and that many (pairs of) texts.
+
+**Numbers instead of ids.** An *edition* is a book in one language. Editions are numbered
+from the most to the least popular (reader score relative to the most read book of their
+language), so the first matches of any list are the best known ones. Editions of one book
+form a *group*. Authors, credits (a name as printed), series, terms and tags have numbers of
+their own. `ids` and `author_ids` lead from public ids to them.
+
+| Section | Rows |
+|---|---|
+| `meta` | `key=value` lines: `format`, `month`, `languages` (codes in order) |
+| `editions` | 44 bytes: u32 work id, group, offset in `cards`, series + 1, volume, cover, readers, ratings, f32 popularity 0–1, u16 year, u8 language, rating × 20, editions, cover source, 1 for companions (study guides, box sets), 0 |
+| `cards` | per edition: title terms (numbers), how many belong to the main title, the same for the alternate title, subtitle terms, credits (numbers), varint count and one byte per tag, texts title, subtitle, alternate title |
+| `groups`, `member_starts`/`members` | u32 unified work id; editions by language |
+| `ids` | sorted u32 work id (unified, per language or old), u32 group |
+| `isbns` | sorted u32 ISBN (digits 4–12 of the ISBN-13 starting with 978), u32 edition |
+| `credit_authors`, `credit_starts`/`credits` | u32 author; name terms (numbers), name |
+| `credit_hashes` | sorted u32 FNV-1a of the name's words joined by spaces, u32 credit |
+| `authors` | 32 bytes, one row more than authors: u32 number, credit, year born, year died, first item in `author_works`, 0, u64 bit set of languages |
+| `author_works`, `author_ids` | groups, most read first; sorted u32 number or alias, u32 author |
+| `people_starts`/`people` | zstd: texts language of the bio, bio; texts other names, identifiers; pairs language, translated bio |
+| `series_starts`/`series`, `volume_starts`/`volumes` | name terms (numbers), name; u32 volume, u32 group |
+| `details_starts`/`details` | zstd: u8 1 if the description is translated, its text, ISBNs (numbers), pairs language, machine title; then the record of `extras.bin` |
+| `people_dictionary`, `details_dictionary` | zstd dictionaries of the two. Each record is a frame of its own; empty if nothing is known |
+| `listed_starts`/`listed`, `listed_years` | per language its editions; parallel to it u16 year, top bit set with a cover |
+| `tag_starts`/`tags` | per language its tags: texts slug, label, category, varint works, f32 rarity |
+| `tagged_starts`/`tagged` | per tag, languages one after the other: places in `listed` of the language |
+| `term_starts`/`terms` | every word of titles and names, folded and sorted by bytes, as `tokenize` makes them |
+| `posting_starts`/`postings` | per term the editions with it in title, alternate title, series or author |
+| `prefixes`, `prefix_matches` | for beginnings of more than 32 terms: u32 first term, end, first item; the 256 most popular editions with any of them. The last row only marks the end |
+| `typos` | sorted u32 FNV-1a of a term's first 7 characters without up to two of them, u32 term |
+
+Cover sources: 1 DNB (by ISBN), 2 DIGAR (file id), 3 Open Library by ISBN, 4 BookBites (by
+ISBN), 5 Open Library cover id.
+
+**Example.** The most popular books with a word in the title or by an author:
+
+```python
+import json
+import mmap
+import struct
+
+parts = json.load(open("books.json"))["parts"]
+with open("books.bin", "w+b") as file:
+    for part in parts:
+        file.write(open(part, "rb").read())
+    file.flush()
+    data = mmap.mmap(file.fileno(), 0)
+
+sections = {}
+for entry in range(struct.unpack_from("<I", data, 8)[0]):
+    name, offset, length = struct.unpack_from("<24sQQ", data, 12 + 40 * entry)
+    sections[name.rstrip(b"\0").decode()] = offset, length
+
+
+def numbers(section, start, count):
+    return struct.unpack_from(f"<{count}I", data, sections[section][0] + 4 * start)
+
+
+def varint(at):
+    value = shift = 0
+    while True:
+        byte = data[at]
+        value |= (byte & 127) << shift
+        at, shift = at + 1, shift + 7
+        if byte < 128:
+            return value, at
+
+
+def title(edition):
+    at = sections["cards"][0] + numbers("editions", 11 * edition, 3)[2]
+    for extra in (1, 1, 0, 0):
+        count, at = varint(at)
+        for _ in range(count + extra):
+            _, at = varint(at)
+    tags, at = varint(at)
+    length, at = varint(at + tags)
+    return data[at : at + length].decode()
+
+
+def term(number):
+    start, end = numbers("term_starts", number, 2)
+    terms = sections["terms"][0]
+    return data[terms + start : terms + end].decode()
+
+
+def search(word):
+    low, high = 0, sections["term_starts"][1] // 4 - 2
+    while low < high:
+        middle = (low + high) // 2
+        if term(middle).encode() < word.encode():
+            low = middle + 1
+        else:
+            high = middle
+    if term(low) != word:
+        return []
+    start, end = numbers("posting_starts", low, 2)
+    return [title(edition) for edition in numbers("postings", start, min(end - start, 5))]
+
+
+print(search("dune"))
+```
+
+A change of the layout raises `VERSION` in both `books.rs` and needs a new test fixture:
+`UPDATE_FIXTURE=1 cargo test fixture` in `tooling/builder/`. Readers refuse other versions.
 
 ## Build
 
@@ -486,7 +617,7 @@ target/release/builder run <data dir> [--languages sv,fi] [--release YYYY-MM-DD[
   [--translate-minutes <n>]
 target/release/builder union <union dir> <union>=<dump>...
 target/release/builder survey <library>=<file>[,<file>]...
-target/release/builder web <release dir> <books.bin> [--bios <bios dir>]
+target/release/builder web <release dir> <output dir> [--bios <bios dir>]
 target/release/builder qa <release dir> [qa dir]
 ```
 
@@ -523,7 +654,7 @@ every input (`fetch::layout`); `--dry-run` only reports what would change.
 | `<work>/bios/` | `bios-<language>.bin`, the author bios translated so far |
 | `<work>/stage/<release>/` | finished stages; a run that was killed starts again at the first unfinished one, the build at the first unfinished language |
 | `<work>/out/<release>/` | the app release: segments, ranks, `state-*.bin`, `translations-*.bin`, `manifest.json`, `works.bin`, `links.bin`, `extras.bin`, `people.bin` |
-| `<work>/out/<release>-web/` | the website database `books.bin` and `books.json` |
+| `<work>/out/<release>-web/` | the website database: `books.bin.000`, … and `books.json` |
 
 `<work>` is the data dir unless `--work` names another. Each stage is written to
 `<name>.partial` and renamed when it is complete; 20 GB must be free before each.
@@ -534,7 +665,7 @@ every input (`fetch::layout`); `--dry-run` only reports what would change.
 | `pool` | merges sidecars and manifests, unifies into `works.bin` (with the previous one), QA report `qa.md`, then joins the language versions of each work: their original descriptions (machine translations skipped) and themes, plus themes named by series names → `requests-<lang>.jsonl`, `themes-<lang>.tsv` |
 | `translations` | `web::requests` writes `bios-<lang>.jsonl`: author bios written in another language than a catalogue crediting the author, most read first, without those `<work>/bios` holds. Then `tooling/translate.py` once over the description requests of all languages, then the bios: model loaded once, `--translate-minutes` (default 10) for all of it, sentences cached, unfinished requests wait for the next release |
 | `release` | copies the build into `out/<release>`, puts translations and pooled themes into the segments, writes the merged `manifest.json` |
-| `web` | keeps the translated bios in `<work>/bios`, writes `books.bin` and `books.json` (layout in `tooling/server/README.md`); the app files stay as they are |
+| `web` | keeps the translated bios in `<work>/bios`, writes `books.bin` in parts and `books.json` (see "Website database"); the app files stay as they are |
 
 `--languages` builds only those catalogues: other languages' editions, titles and
 eligibility are skipped (faster, less RAM); `manifest.json` lists only them. `--rebase`

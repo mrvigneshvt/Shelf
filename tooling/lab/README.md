@@ -1,9 +1,8 @@
 # Shelf research crawler
 
 Library crate (`lab`) that fills gaps in the Shelf catalogue with facts from book sites.
-The Shelf server runs it in-process when built with `--features campaign` and `LAB_DB`
-is set; `cargo run -- <command>` runs single steps (`wikidata`, `lists`, `seed <n>`,
-`run <work|author> <id>`, `dedupe`, `export <path>`).
+`lab serve` runs the whole campaign. Single steps: `cargo run -- <command>` (`wikidata`,
+`lists`, `seed <n>`, `run <work|author> <id>`, `dedupe`, `export <path>`).
 
 What it does:
 
@@ -25,7 +24,7 @@ What it does:
 - Reads award lists weekly (SFADB, Hugo, Booker, Nobel, National Book, NBCC, Carnegie,
   CWA Daggers, Deutscher Buchpreis, Goodreads Choice, BBC Big Read) and matches entries to
   catalogue works by normalized title and author.
-- Writes `LAB_EXPORT` (JSON lines) that the server reads and merges into its pages.
+- Writes `LAB_EXPORT` (JSON lines) that the server merges into its pages as `facts.jsonl`.
 
 Politeness: robots.txt is fetched once per origin and its disallow rules and crawl delay
 are honoured; at least 3 s between requests to one host (the crawl delay, capped at 30 s,

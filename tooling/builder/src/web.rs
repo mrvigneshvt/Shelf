@@ -1,67 +1,42 @@
-//! `books.bin` (`SHWB`), the website database: layout in `tooling/server/README.md`.
+//! The website stage: opens a finished release, lists what to translate for the site and
+//! writes `books.bin` in parts.
 
 use crate::LANGUAGES;
+use crate::books::{ALIGNMENT, MAGIC, Sections, VERSION, sections};
 use crate::catalog::{SOURCE_LANGUAGES, detect_language};
-use crate::reader::{
-    Catalogue, Data, Popularity, Ranks, Reader, Segment, Tag, current_segments, meta,
-    u32_at,
-};
-use crate::segment::{meta_section, put_varint};
-use crate::sidecar::{BIOS, EXTRAS, PEOPLE, Person, Sidecar, people_file, texts_file};
+use crate::reader::{Catalogue, Ranks, Segment, Tag, current_segments};
+use crate::sidecar::{EXTRAS, PEOPLE, Person, Sidecar};
 use crate::translations::{Request, Translations, write_requests};
 use crate::works::Works;
 use sha2::{Digest, Sha256};
-use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::io::{Read, Write};
-use std::ops::Range;
-use std::path::Path;
-use std::sync::Arc;
+use std::io::Write;
+use std::path::{Path, PathBuf};
 
-pub const MAGIC: &[u8; 4] = b"SHWB";
-pub const VERSION: u32 = 2;
-pub const PART_BYTES: u64 = 1_900_000_000;
+/// Cloudflare Pages takes files up to 25 MiB; parts must be whole memory pages.
+pub const PART_BYTES: usize = 25 << 20;
 const NAME_BYTES: usize = 24;
 const ENTRY_BYTES: usize = NAME_BYTES + 16;
-const POPULAR: usize = 2500;
-const COVER_ISBNS: usize = 3;
-const STAT_BYTES: usize = 10;
 const FORM_WEIGHT: f64 = 0.25;
-const CHUNK_BYTES: usize = 1 << 20;
 const TITLE_REQUESTS: usize = 5000;
-const USAGE: &str = "usage: builder web <release dir> <output file> [--bios <dir>]";
+const USAGE: &str = "usage: builder web <release dir> <output dir> [--bios <dir>]";
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct AuthorEntry {
-    pub number: u32,
-    pub language: u16,
-    pub segment: u16,
-    pub slot: u32,
+#[derive(Clone, Copy)]
+struct AuthorEntry {
+    number: u32,
+    language: u16,
+    segment: u16,
+    slot: u32,
 }
 
-/// What the site looks up beyond the segments: author records by number and per
-/// language the cover ISBNs, the similar book pool, the tag weights and the reader
-/// counts of every visible work.
-#[derive(Debug, Default, PartialEq)]
-pub struct Index {
-    pub authors: Vec<AuthorEntry>,
-    pub isbns: Vec<Vec<(u32, u32)>>,
-    pub popular: Vec<Vec<(u32, Vec<u8>)>>,
-    pub weights: Vec<Vec<f64>>,
-    pub stats: Vec<Data>,
-}
-
-/// A loaded release, from its directory or from the website database.
+/// A finished release.
 pub struct Site {
     pub month: String,
-    pub digest: String,
     pub catalogues: Vec<Catalogue>,
     pub works: Works,
     pub extras: Option<Sidecar>,
     pub people: Option<Sidecar>,
-    pub bios: Option<Sidecar>,
-    pub titles: Option<Sidecar>,
-    pub index: Index,
+    authors: Vec<AuthorEntry>,
 }
 
 /// A work a language could show under a translated title: its unified number, the
@@ -95,168 +70,25 @@ fn author_entries(language: usize, catalogue: &Catalogue) -> Vec<AuthorEntry> {
         .collect()
 }
 
-/// Up to `COVER_ISBNS` ISBNs of every work, newest segment first, sorted by work.
-fn work_isbns(catalogue: &Catalogue) -> Vec<(u32, u32)> {
-    let mut pairs: Vec<(u32, u32)> = catalogue
-        .segments
-        .iter()
-        .rev()
-        .flat_map(|segment| {
-            let owners = segment.isbn_owners().into_iter();
-            owners.map(|(isbn, local)| (segment.work(local), isbn))
-        })
-        .collect();
-    pairs.sort_by_key(|&(work, _)| work);
-    pairs.dedup();
-    let mut kept = Vec::with_capacity(pairs.len());
-    for pair in pairs {
-        let owned = kept.iter().rev().take_while(|&&(work, _)| work == pair.0);
-        if owned.count() < COVER_ISBNS {
-            kept.push(pair);
-        }
-    }
-    kept.shrink_to_fit();
-    kept
-}
-
-/// The most read works with their tags, the pool similar books come from.
-fn popular(catalogue: &Catalogue) -> Vec<(u32, Vec<u8>)> {
-    let scored = catalogue.works().iter().map(|&work| (catalogue.score(work), work));
-    let mut works: Vec<(f64, u32)> = scored.collect();
-    works.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
-    let tagged = works.into_iter().take(POPULAR).map(|(_, work)| {
-        let tags = catalogue.facts(work).map(|facts| facts.tags).unwrap_or_default();
-        (work, tags)
-    });
-    tagged.collect()
-}
-
-/// Per visible work, in `Catalogue::works` order, `STAT_BYTES`: u32 readers, u32
-/// ratings, u8 rating × 20 and u8 editions; zero when the ranks lack it.
-fn work_stats(catalogue: &Catalogue) -> Vec<u8> {
-    let mut rows = catalogue.ranks.iter().flat_map(Ranks::rows).peekable();
-    let mut bytes = Vec::with_capacity(catalogue.works().len() * STAT_BYTES);
-    for &work in catalogue.works() {
-        while rows.next_if(|(ranked, _)| *ranked < work).is_some() {}
-        let found = rows.next_if(|(ranked, _)| *ranked == work).map(|(_, found)| found);
-        let found = found.unwrap_or_default();
-        bytes.extend(found.readers.to_le_bytes());
-        bytes.extend(found.ratings.to_le_bytes());
-        bytes.push((found.rating * 20.0).round() as u8);
-        bytes.push(found.editions as u8);
-    }
-    bytes
-}
-
-/// The reader counts `work_stats` stored for the visible work at `index`.
-pub fn stats_at(stats: &[u8], index: usize) -> Popularity {
-    let record = &stats[index * STAT_BYTES..(index + 1) * STAT_BYTES];
-    Popularity {
-        readers: u32_at(record, 0),
-        ratings: u32_at(record, 4),
-        rating: f64::from(record[8]) / 20.0,
-        editions: u32::from(record[9]),
-        ..Popularity::default()
-    }
-}
-
-/// Rarity of each tag, broad form and audience tags at a quarter.
-fn tag_weights(catalogue: &Catalogue) -> Vec<f64> {
+/// The tags of a catalogue with their rarity, broad form and audience tags at a quarter.
+pub fn tag_weights(catalogue: &Catalogue) -> Vec<(&Tag, f64)> {
     let listed = catalogue.segments.iter().map(|segment| &segment.tags);
     let Some(tags) = listed.max_by_key(|tags| tags.len()) else {
         return Vec::new();
     };
     let works = f64::from(catalogue.work_count());
-    let weight = |tag: &Tag| {
+    let weighed = tags.iter().map(|tag| {
         let counts = catalogue.segments.iter().map(|segment| segment.tag_count(tag.id));
-        let rarity = (1.0 + works / f64::from(counts.sum::<u32>().max(1))).ln();
-        match tag.category.as_str() {
-            "form" | "audience" => rarity * FORM_WEIGHT,
-            _ => rarity,
-        }
-    };
-    tags.iter().map(weight).collect()
-}
-
-impl Index {
-    fn derive(catalogues: &[Catalogue]) -> Index {
-        let mut index = Index::default();
-        let derived = parallel(catalogues, |language, catalogue| {
-            let authors = author_entries(language, catalogue);
-            let isbns = work_isbns(catalogue);
-            let stats = work_stats(catalogue).into();
-            (authors, isbns, popular(catalogue), tag_weights(catalogue), stats)
-        });
-        for (authors, isbns, popular, weights, stats) in derived {
-            index.authors.extend(authors);
-            index.isbns.push(isbns);
-            index.popular.push(popular);
-            index.weights.push(weights);
-            index.stats.push(stats);
-        }
-        index.authors.sort_unstable_by_key(|entry| (entry.number, entry.language));
-        index
-    }
-}
-
-fn numbers(bytes: &[u8]) -> impl Iterator<Item = u32> + '_ {
-    bytes.as_chunks::<4>().0.iter().map(|word| u32::from_le_bytes(*word))
-}
-
-fn encoded_numbers(values: impl Iterator<Item = u32>) -> Vec<u8> {
-    values.flat_map(u32::to_le_bytes).collect()
-}
-
-fn encoded_authors(authors: &[AuthorEntry]) -> Vec<u8> {
-    let words = authors.iter().flat_map(|entry| {
-        let place = u32::from(entry.language) << 16 | u32::from(entry.segment);
-        [entry.number, place, entry.slot]
+        let count = counts.sum::<u32>();
+        let rarity = (1.0 + works / f64::from(count.max(1))).ln();
+        let is_broad = ["form", "audience"].contains(&tag.category.as_str());
+        (tag, if is_broad { rarity * FORM_WEIGHT } else { rarity })
     });
-    encoded_numbers(words)
+    weighed.collect()
 }
 
-fn decoded_authors(bytes: &[u8]) -> Vec<AuthorEntry> {
-    let entries = bytes.as_chunks::<12>().0.iter().map(|entry| {
-        let mut words = numbers(entry);
-        let (number, place) = (words.next().unwrap_or(0), words.next().unwrap_or(0));
-        AuthorEntry {
-            number,
-            language: (place >> 16) as u16,
-            segment: place as u16,
-            slot: words.next().unwrap_or(0),
-        }
-    });
-    entries.collect()
-}
-
-fn encoded_popular(popular: &[(u32, Vec<u8>)]) -> Vec<u8> {
-    let mut bytes = Vec::new();
-    for (work, tags) in popular {
-        put_varint(&mut bytes, *work);
-        put_varint(&mut bytes, tags.len() as u32);
-        bytes.extend_from_slice(tags);
-    }
-    bytes
-}
-
-fn decoded_popular(bytes: &[u8]) -> Vec<(u32, Vec<u8>)> {
-    let mut reader = Reader::new(bytes);
-    let mut popular = Vec::new();
-    while reader.has_more() {
-        let work = reader.varint();
-        let count = reader.varint() as usize;
-        popular.push((work, reader.take(count).to_vec()));
-    }
-    popular
-}
-
-fn pairs(bytes: &[u8]) -> Vec<(u32, u32)> {
-    let words: Vec<u32> = numbers(bytes).collect();
-    words.as_chunks::<2>().0.iter().map(|pair| (pair[0], pair[1])).collect()
-}
-
-fn weights(bytes: &[u8]) -> Vec<f64> {
-    bytes.as_chunks::<8>().0.iter().map(|word| f64::from_le_bytes(*word)).collect()
+pub fn bio_language(bio: &str) -> Option<&'static str> {
+    detect_language(bio).map(|index| SOURCE_LANGUAGES[index])
 }
 
 fn read_manifest(directory: &Path) -> Result<serde_json::Value, String> {
@@ -293,66 +125,6 @@ fn open_catalogue(
         }
     }
     Ok(Catalogue::new(code, current_segments(segments), ranks))
-}
-
-/// The website database file: its map and where each section lies.
-struct File {
-    map: Arc<memmap2::Mmap>,
-    sections: HashMap<String, Range<usize>>,
-}
-
-impl File {
-    fn map(path: &Path) -> Option<File> {
-        let file = std::fs::File::open(path).ok()?;
-        let map = Arc::new(unsafe { memmap2::Mmap::map(&file) }.ok()?);
-        let word =
-            |at: usize| Some(u32::from_le_bytes(map.get(at..at + 4)?.try_into().ok()?));
-        let long =
-            |at: usize| Some(u64::from_le_bytes(map.get(at..at + 8)?.try_into().ok()?));
-        if map.get(..4)? != MAGIC || word(4)? != VERSION {
-            return None;
-        }
-        let sections = (0..word(8)? as usize).map(|index| {
-            let entry = 12 + index * ENTRY_BYTES;
-            let name = std::str::from_utf8(map.get(entry..entry + NAME_BYTES)?).ok()?;
-            let start = usize::try_from(long(entry + NAME_BYTES)?).ok()?;
-            let end = start
-                .checked_add(usize::try_from(long(entry + NAME_BYTES + 8)?).ok()?)?;
-            map.get(start..end)?;
-            Some((name.trim_end_matches('\0').to_string(), start..end))
-        });
-        let sections = sections.collect::<Option<_>>()?;
-        Some(File { map, sections })
-    }
-
-    fn data(&self, name: &str) -> Option<Data> {
-        Some(Data::Shared(self.map.clone(), self.sections.get(name)?.clone()))
-    }
-
-    fn bytes(&self, name: &str) -> &[u8] {
-        self.sections.get(name).map_or(&[], |range| &self.map[range.clone()])
-    }
-
-    fn catalogue(&self, code: &str) -> Option<Catalogue> {
-        let section = |name: &str| self.bytes(&format!("{code}.{name}"));
-        let found = (0..).map_while(|index| self.data(&format!("{code}.{index}")));
-        let segments: Vec<Segment> = found.map(Segment::parse).collect::<Option<_>>()?;
-        let ranks = match self.data(&format!("{code}.ranks")) {
-            Some(data) => Some(Ranks::parse(data)?),
-            None => None,
-        };
-        let mut shown = section("visible").iter().map(|&byte| byte == 1);
-        let visible: Vec<Vec<bool>> = segments
-            .iter()
-            .map(|segment| shown.by_ref().take(segment.work_count()).collect())
-            .collect();
-        let works: Vec<u32> = numbers(section("works")).collect();
-        let scores: Vec<f32> = numbers(section("scores")).map(f32::from_bits).collect();
-        let listed: usize = segments.iter().map(Segment::work_count).sum();
-        let complete = section("visible").len() == listed && works.len() == scores.len();
-        complete
-            .then(|| Catalogue::restore(code, segments, ranks, visible, (works, scores)))
-    }
 }
 
 /// An author's alias numbers by the number their pages use.
@@ -403,7 +175,7 @@ impl Profile {
     fn new(person: &Person) -> Profile {
         Profile {
             bio: person.bio.clone(),
-            language: detect_language(&person.bio).map(|index| SOURCE_LANGUAGES[index]),
+            language: bio_language(&person.bio),
             names: person.names.clone(),
             credits: Vec::new(),
         }
@@ -450,55 +222,15 @@ impl Site {
             parallel(&codes, |_, code| open_catalogue(directory, code, &entries));
         let catalogues = opened.into_iter().collect::<Result<Vec<_>, String>>()?;
         let sidecar = |name: &str, magic| Sidecar::map(magic, &directory.join(name));
+        let mut authors = parallel(&catalogues, author_entries).concat();
+        authors.sort_unstable_by_key(|entry| (entry.number, entry.language));
         Ok(Site {
             month: month.to_string(),
-            digest: String::new(),
-            index: Index::derive(&catalogues),
+            authors,
             catalogues,
             works: Works::load(&directory.join("works.bin")).unwrap_or_default(),
             extras: sidecar("extras.bin", EXTRAS),
             people: sidecar("people.bin", PEOPLE),
-            bios: None,
-            titles: None,
-        })
-    }
-
-    /// Opens the website database `write` made.
-    pub fn open(path: &Path) -> Result<Site, String> {
-        let broken = || format!("{} is not a website database", path.display());
-        let file = File::map(path).ok_or_else(broken)?;
-        let meta = meta(file.bytes("meta"));
-        let listed = meta.get("languages").ok_or_else(broken)?;
-        let codes: Vec<&str> =
-            listed.split(',').filter(|code| !code.is_empty()).collect();
-        let opened = parallel(&codes, |_, code| file.catalogue(code));
-        let section = |code: &&str, name: &str| file.bytes(&format!("{code}.{name}"));
-        let sidecar = |name: &str, magic| Sidecar::parse(magic, file.data(name)?);
-        Ok(Site {
-            month: meta.get("month").ok_or_else(broken)?.clone(),
-            digest: meta.get("digest").cloned().unwrap_or_default(),
-            catalogues: opened.into_iter().collect::<Option<_>>().ok_or_else(broken)?,
-            works: Works::parse(file.bytes("works")).unwrap_or_default(),
-            extras: sidecar("extras", EXTRAS),
-            people: sidecar("people", PEOPLE),
-            bios: sidecar("bios", BIOS),
-            titles: sidecar("titles", BIOS),
-            index: Index {
-                authors: decoded_authors(file.bytes("authors")),
-                isbns: codes.iter().map(|code| pairs(section(code, "isbns"))).collect(),
-                popular: codes
-                    .iter()
-                    .map(|code| decoded_popular(section(code, "popular")))
-                    .collect(),
-                weights: codes
-                    .iter()
-                    .map(|code| weights(section(code, "weights")))
-                    .collect(),
-                stats: codes
-                    .iter()
-                    .map(|code| file.data(&format!("{code}.stats")).unwrap_or_default())
-                    .collect(),
-            },
         })
     }
 
@@ -507,7 +239,7 @@ impl Site {
     }
 
     /// Every author's merged person by the number their pages use.
-    fn people(&self) -> BTreeMap<u32, Person> {
+    pub fn people(&self) -> BTreeMap<u32, Person> {
         let Some(people) = &self.people else {
             return BTreeMap::new();
         };
@@ -537,7 +269,7 @@ impl Site {
     fn profiles(&self, people: &BTreeMap<u32, Person>) -> BTreeMap<u32, Profile> {
         let aliases: HashMap<u32, u32> = self.works.authors.iter().copied().collect();
         let mut profiles: BTreeMap<u32, Profile> = BTreeMap::new();
-        for entry in &self.index.authors {
+        for entry in &self.authors {
             let author = *aliases.get(&entry.number).unwrap_or(&entry.number);
             let Some(person) =
                 people.get(&author).filter(|person| !person.bio.is_empty())
@@ -590,7 +322,7 @@ impl Site {
     fn shelves(&self) -> HashMap<u32, Vec<(usize, Vec<u32>)>> {
         let aliases: HashMap<u32, u32> = self.works.authors.iter().copied().collect();
         let mut shelves: HashMap<u32, Vec<(usize, Vec<u32>)>> = HashMap::new();
-        for entry in &self.index.authors {
+        for entry in &self.authors {
             let author = *aliases.get(&entry.number).unwrap_or(&entry.number);
             let (language, segment) = (entry.language as usize, entry.segment as usize);
             let catalogue = &self.catalogues[language];
@@ -672,25 +404,24 @@ impl Site {
     }
 
     /// Per language the machine-translated titles stored in `directory`.
-    fn translated_titles(&self, directory: &Path) -> Vec<(String, Vec<(u32, String)>)> {
+    pub fn translated_titles(
+        &self,
+        directory: &Path,
+    ) -> Vec<(String, Vec<(u32, String)>)> {
         let codes = self.codes();
         let stored = codes.iter().map(|code| (code, texts_in(directory, "titles", code)));
         stored.map(|(code, titles)| (code.to_string(), titles.sorted())).collect()
     }
 
-    /// Per language the stored translations of bios still written in another language,
-    /// for authors credited there, by author number.
-    fn translated_bios(
-        &self,
-        profiles: &BTreeMap<u32, Profile>,
-        directory: &Path,
-    ) -> Vec<(String, Vec<(u32, String)>)> {
+    /// Per language the translations in `directory` of bios still written in another
+    /// language, for authors credited there, by author number.
+    pub fn bios_in(&self, directory: &Path) -> Vec<(String, Vec<(u32, String)>)> {
         let codes = self.codes();
+        let profiles = self.profiles(&self.people());
         parallel(&codes, |language, code| {
             let stored = texts_in(directory, "bios", code);
-            let fits = |text: &&str| {
-                detect_language(text).is_none_or(|found| SOURCE_LANGUAGES[found] == *code)
-            };
+            let fits =
+                |text: &&str| bio_language(text).is_none_or(|found| found == *code);
             let translated = profiles.iter().filter_map(|(&author, profile)| {
                 profile.foreign(language, &codes)?;
                 Some((author, stored.get(author).filter(fits)?.to_string()))
@@ -698,106 +429,29 @@ impl Site {
             (code.to_string(), translated.collect())
         })
     }
-
-    fn sections(&self, bios: &Path) -> Vec<(String, Cow<'_, [u8]>)> {
-        let people = self.people();
-        let profiles = self.profiles(&people);
-        let persons: Vec<Person> = people.into_values().collect();
-        let titles = texts_file(&self.month, self.translated_titles(bios));
-        let bios = texts_file(&self.month, self.translated_bios(&profiles, bios));
-        let mut sections: Vec<(String, Cow<[u8]>)> = vec![
-            ("works".to_string(), self.works.encode().into()),
-            ("people".to_string(), people_file(&self.month, "all", &persons).into()),
-            ("bios".to_string(), bios.into()),
-            ("titles".to_string(), titles.into()),
-            ("authors".to_string(), encoded_authors(&self.index.authors).into()),
-        ];
-        if let Some(extras) = &self.extras {
-            sections.push(("extras".to_string(), extras.bytes().into()));
-        }
-        for language in 0..self.catalogues.len() {
-            let code = &self.catalogues[language].language;
-            let named = self.language_sections(language).into_iter();
-            sections.extend(named.map(|(name, bytes)| (format!("{code}.{name}"), bytes)));
-        }
-        sections
-    }
-
-    /// One language's sections: what `Catalogue::restore` and `Index` take, the ranks
-    /// and the segments.
-    fn language_sections(&self, language: usize) -> Vec<(String, Cow<'_, [u8]>)> {
-        let catalogue = &self.catalogues[language];
-        let scores = catalogue.scores().iter().map(|score| score.to_bits());
-        let visible = catalogue.visible().iter().flatten();
-        let isbns = self.index.isbns[language].iter();
-        let weights = self.index.weights[language].iter();
-        let derived: [(&str, Vec<u8>); 7] = [
-            ("works", encoded_numbers(catalogue.works().iter().copied())),
-            ("scores", encoded_numbers(scores)),
-            ("visible", visible.map(|&shown| u8::from(shown)).collect()),
-            ("isbns", encoded_numbers(isbns.flat_map(|&(work, isbn)| [work, isbn]))),
-            ("popular", encoded_popular(&self.index.popular[language])),
-            ("weights", weights.flat_map(|weight| weight.to_le_bytes()).collect()),
-            ("stats", self.index.stats[language].to_vec()),
-        ];
-        let mut sections: Vec<(String, Cow<[u8]>)> =
-            derived.map(|(name, bytes)| (name.to_string(), bytes.into())).into();
-        if let Some(ranks) = &catalogue.ranks {
-            sections.push(("ranks".to_string(), ranks.bytes().into()));
-        }
-        let segments = catalogue.segments.iter().enumerate();
-        sections.extend(
-            segments.map(|(index, segment)| (index.to_string(), segment.bytes().into())),
-        );
-        sections
-    }
-
-    /// Writes the website database to `output`, replacing it in one rename, with the
-    /// bios translated so far in `bios` (`bios-<language>.bin`).
-    pub fn write(&self, bios: &Path, output: &Path) -> Result<(), String> {
-        let mut sections = self.sections(bios);
-        let mut digest = Sha256::new();
-        for (name, bytes) in &sections {
-            digest.update(name.as_bytes());
-            digest.update((bytes.len() as u64).to_le_bytes());
-            digest.update(bytes);
-        }
-        let meta = meta_section(&[
-            ("format", VERSION.to_string()),
-            ("month", self.month.clone()),
-            ("languages", self.codes().join(",")),
-            ("digest", hex(&digest.finalize())),
-        ]);
-        sections.insert(0, ("meta".to_string(), meta.into()));
-        let failed = |error: std::io::Error| format!("{}: {error}", output.display());
-        let partial = output.with_extension("part");
-        let created = std::fs::File::create(&partial).map_err(failed)?;
-        let mut file = std::io::BufWriter::new(created);
-        file.write_all(&header(&sections)).map_err(failed)?;
-        for (_, bytes) in &sections {
-            file.write_all(bytes).map_err(failed)?;
-        }
-        file.flush().map_err(failed)?;
-        std::fs::rename(&partial, output).map_err(failed)
-    }
 }
 
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-fn header(sections: &[(String, Cow<[u8]>)]) -> Vec<u8> {
+fn padding(length: usize) -> usize {
+    length.next_multiple_of(ALIGNMENT) - length
+}
+
+fn header(sections: &Sections) -> Vec<u8> {
     let mut header = MAGIC.to_vec();
     header.extend(VERSION.to_le_bytes());
     header.extend((sections.len() as u32).to_le_bytes());
-    let mut offset = (12 + sections.len() * ENTRY_BYTES) as u64;
+    let mut offset = 12 + sections.len() * ENTRY_BYTES;
+    offset += padding(offset);
     for (name, bytes) in sections {
         let mut padded = [0u8; NAME_BYTES];
         padded[..name.len()].copy_from_slice(name.as_bytes());
         header.extend(padded);
-        header.extend(offset.to_le_bytes());
+        header.extend((offset as u64).to_le_bytes());
         header.extend((bytes.len() as u64).to_le_bytes());
-        offset += bytes.len() as u64;
+        offset += bytes.len() + padding(bytes.len());
     }
     header
 }
@@ -806,54 +460,75 @@ fn texts_in(directory: &Path, kind: &str, code: &str) -> Translations {
     Translations::load(&directory.join(format!("{kind}-{code}.bin")))
 }
 
-/// Writes `<output stem>.json` for the release and, when `output` is larger than
-/// `part_bytes`, its numbered parts `<output>.0`, `<output>.1`, ….
-pub fn write_index(output: &Path, month: &str, part_bytes: u64) -> Result<(), String> {
-    let failed = |error: std::io::Error| format!("{}: {error}", output.display());
-    let name = output.file_name().and_then(|name| name.to_str()).unwrap_or_default();
-    let size = std::fs::metadata(output).map_err(failed)?.len();
-    let split = size > part_bytes;
-    let count = if split { size.div_ceil(part_bytes) } else { 1 };
-    let mut file = std::fs::File::open(output).map_err(failed)?;
-    let mut digest = Sha256::new();
-    let mut parts = Vec::new();
-    for number in 0..count {
-        let part = format!("{name}.{number}");
-        let mut target = match split {
-            true => Some(
-                std::fs::File::create(output.with_file_name(&part)).map_err(failed)?,
-            ),
-            false => None,
-        };
-        let mut chunk = vec![0u8; CHUNK_BYTES];
-        let mut left = part_bytes.min(size - number * part_bytes);
-        while left > 0 {
-            let wanted = left.min(CHUNK_BYTES as u64) as usize;
-            file.read_exact(&mut chunk[..wanted]).map_err(failed)?;
-            digest.update(&chunk[..wanted]);
-            if let Some(target) = &mut target {
-                target.write_all(&chunk[..wanted]).map_err(failed)?;
+/// A file written as `<name>.000`, `<name>.001`, … of `part_bytes` each.
+struct Parts {
+    directory: PathBuf,
+    part_bytes: usize,
+    names: Vec<String>,
+    current: Option<std::fs::File>,
+    size: usize,
+    digest: Sha256,
+}
+
+impl Parts {
+    fn write(&mut self, mut bytes: &[u8]) -> std::io::Result<()> {
+        while !bytes.is_empty() {
+            let filled = self.size % self.part_bytes;
+            if filled == 0 {
+                let name = format!("books.bin.{:03}", self.names.len());
+                self.current = Some(std::fs::File::create(self.directory.join(&name))?);
+                self.names.push(name);
             }
-            left -= wanted as u64;
+            let (now, rest) = bytes.split_at(bytes.len().min(self.part_bytes - filled));
+            self.current.as_mut().expect("open part").write_all(now)?;
+            self.digest.update(now);
+            self.size += now.len();
+            bytes = rest;
         }
-        parts.push(if split { part } else { name.to_string() });
+        Ok(())
+    }
+}
+
+fn write(
+    sections: &Sections,
+    month: &str,
+    directory: &Path,
+    part_bytes: usize,
+) -> std::io::Result<()> {
+    let mut parts = Parts {
+        directory: directory.to_path_buf(),
+        part_bytes,
+        names: Vec::new(),
+        current: None,
+        size: 0,
+        digest: Sha256::new(),
+    };
+    let header = header(sections);
+    for bytes in std::iter::once(&header).chain(sections.iter().map(|(_, bytes)| bytes)) {
+        parts.write(bytes)?;
+        parts.write(&[0; ALIGNMENT][..padding(bytes.len())])?;
     }
     let index = serde_json::json!({
         "format": VERSION,
         "release": month,
-        "size": size,
-        "sha256": hex(&digest.finalize()),
-        "parts": parts,
+        "size": parts.size,
+        "sha256": hex(&parts.digest.finalize()),
+        "parts": parts.names,
     });
     let text = serde_json::to_string_pretty(&index).expect("index json") + "\n";
-    std::fs::write(output.with_extension("json"), text).map_err(failed)
+    std::fs::write(directory.join("books.json"), text)
 }
 
-/// Builds the website database and its `books.json` from a finished release directory.
-pub fn build(release: &Path, output: &Path, bios: &Path) -> Result<(), String> {
+/// Writes the website database of a finished release directory to `output`, and last its
+/// `books.json`, with the translations made so far in `translated`.
+pub fn build(release: &Path, output: &Path, translated: &Path) -> Result<(), String> {
     let site = Site::from_release(release)?;
-    site.write(bios, output)?;
-    write_index(output, &site.month, PART_BYTES)
+    let sections = sections(&site, translated);
+    for (name, bytes) in &sections {
+        eprintln!("{name}: {} bytes", bytes.len());
+    }
+    write(&sections, &site.month, output, PART_BYTES)
+        .map_err(|error| format!("{}: {error}", output.display()))
 }
 
 /// Writes `bios-<language>.jsonl` and `titles-<language>.jsonl` for `translate.py`,
@@ -895,7 +570,7 @@ mod tests {
     use crate::dumps::Authors;
     use crate::release::{Published, merged_manifest, write_manifest};
     use crate::segment::{self, Meta, Popularity, Work};
-    use crate::sidecar::{Extras, extras_file};
+    use crate::sidecar::{Extras, extras_file, people_file};
     use crate::translations;
     use std::path::PathBuf;
 
@@ -1050,64 +725,6 @@ mod tests {
     }
 
     #[test]
-    fn database_round_trips_the_release() {
-        let directory = release("round-trip");
-        let output = directory.join("books.bin");
-        build(&directory, &output, &directory).unwrap();
-        let first = std::fs::read(&output).unwrap();
-        build(&directory, &output, &directory).unwrap();
-        assert_eq!(std::fs::read(&output).unwrap(), first);
-        let release = Site::from_release(&directory).unwrap();
-        let site = Site::open(&output).unwrap();
-        assert_eq!(site.month, MONTH);
-        assert_eq!(site.digest.len(), 64);
-        assert_eq!(site.codes(), ["en", "de"]);
-        assert_eq!(site.index, release.index);
-        assert_eq!(site.index.authors.len(), 6);
-        assert_eq!(site.works, release.works);
-        let books = |catalogue: &Catalogue| -> Vec<_> {
-            let works = catalogue.works().iter();
-            works.map(|&work| (catalogue.book(work), catalogue.score(work))).collect()
-        };
-        for (ours, theirs) in site.catalogues.iter().zip(&release.catalogues) {
-            assert_eq!(ours.works().len(), 3);
-            assert_eq!(books(ours), books(theirs));
-            assert_eq!(ours.visible(), theirs.visible());
-        }
-        let extras = |site: &Site| site.extras.as_ref().unwrap().extras_of("en", 10);
-        assert_eq!(extras(&site), extras(&release));
-        assert!(extras(&site).is_some());
-        std::fs::remove_dir_all(directory).unwrap();
-    }
-
-    #[test]
-    fn other_files_are_not_a_database() {
-        let directory = release("broken");
-        let output = directory.join("books.bin");
-        build(&directory, &output, &directory).unwrap();
-        let whole = std::fs::read(&output).unwrap();
-        std::fs::write(&output, &whole[..whole.len() - 1]).unwrap();
-        assert!(Site::open(&output).is_err());
-        assert!(Site::open(&directory.join("works.bin")).is_err());
-        std::fs::remove_dir_all(directory).unwrap();
-    }
-
-    #[test]
-    fn people_merge_under_the_authors_own_number() {
-        let directory = release("people");
-        let output = directory.join("books.bin");
-        build(&directory, &output, &directory).unwrap();
-        let site = Site::open(&output).unwrap();
-        let people = site.people.unwrap();
-        let rowling = people.person_of("all", ROWLING).unwrap();
-        assert_eq!(rowling.bio, ENGLISH_BIO);
-        assert_eq!(rowling.names, ["Robert Galbraith", "Joanne Rowling"]);
-        assert_eq!(rowling.identifiers, ["viaf:100", "viaf:103"]);
-        assert_eq!(people.person_of("all", ROWLING_TWIN), None);
-        std::fs::remove_dir_all(directory).unwrap();
-    }
-
-    #[test]
     fn foreign_bios_are_requested_once_most_read_first() {
         let directory = release("requests");
         let site = Site::from_release(&directory).unwrap();
@@ -1131,23 +748,6 @@ mod tests {
         write_bios(&directory, "de", &[(HERBERT, TRANSLATED)]);
         let left = site.bio_requests(Some(&directory));
         assert_eq!(listed(&left)[1].1, [ROWLING]);
-        std::fs::remove_dir_all(directory).unwrap();
-    }
-
-    #[test]
-    fn stored_translations_fill_only_foreign_bios() {
-        let directory = release("bios");
-        let german = [(ROWLING, TRANSLATED), (HERBERT, ENGLISH_BIO), (ENDE, TRANSLATED)];
-        write_bios(&directory, "de", &german);
-        write_bios(&directory, "en", &[(ENDE, ENGLISH_BIO), (ROWLING, ENGLISH_BIO)]);
-        let output = directory.join("books.bin");
-        build(&directory, &output, &directory).unwrap();
-        let bios = Site::open(&output).unwrap().bios.unwrap();
-        assert_eq!(bios.text_of("de", ROWLING).as_deref(), Some(TRANSLATED));
-        assert_eq!(bios.text_of("de", HERBERT), None);
-        assert_eq!(bios.text_of("de", ENDE), None);
-        assert_eq!(bios.text_of("en", ENDE).as_deref(), Some(ENGLISH_BIO));
-        assert_eq!(bios.text_of("en", ROWLING), None);
         std::fs::remove_dir_all(directory).unwrap();
     }
 
@@ -1185,37 +785,58 @@ mod tests {
     }
 
     #[test]
-    fn translated_titles_reach_the_database() {
-        let directory = release("database-titles");
-        write_texts(&directory, "titles-de", &[(13, "Momo, übersetzt")]);
-        let output = directory.join("books.bin");
-        build(&directory, &output, &directory).unwrap();
-        let titles = Site::open(&output).unwrap().titles.unwrap();
-        assert_eq!(titles.text_of("de", 13).as_deref(), Some("Momo, übersetzt"));
-        assert_eq!(titles.text_of("en", 13), None);
+    fn people_merge_under_the_authors_own_number() {
+        let directory = release("people");
+        let people = Site::from_release(&directory).unwrap().people();
+        let rowling = &people[&ROWLING];
+        assert_eq!(rowling.bio, ENGLISH_BIO);
+        assert_eq!(rowling.names, ["Robert Galbraith", "Joanne Rowling"]);
+        assert_eq!(rowling.identifiers, ["viaf:100", "viaf:103"]);
+        assert!(!people.contains_key(&ROWLING_TWIN));
         std::fs::remove_dir_all(directory).unwrap();
     }
 
     #[test]
-    fn large_databases_are_listed_in_parts() {
-        let directory = release("parts");
-        let output = directory.join("books.bin");
-        build(&directory, &output, &directory).unwrap();
-        let whole = std::fs::read(&output).unwrap();
-        let index = || -> serde_json::Value {
-            let text = std::fs::read(directory.join("books.json")).unwrap();
-            serde_json::from_slice(&text).unwrap()
-        };
-        assert_eq!(index()["parts"], serde_json::json!(["books.bin"]));
-        write_index(&output, MONTH, whole.len() as u64 / 2 + 1).unwrap();
-        let listed = index();
-        assert_eq!(listed["parts"], serde_json::json!(["books.bin.0", "books.bin.1"]));
-        assert_eq!(listed["size"], whole.len());
-        assert_eq!(listed["sha256"], hex(&Sha256::digest(&whole)));
-        let part = |number: u8| {
-            std::fs::read(directory.join(format!("books.bin.{number}"))).unwrap()
-        };
-        assert_eq!([part(0), part(1)].concat(), whole);
+    fn stored_translations_fill_only_foreign_bios() {
+        let directory = release("bios");
+        let german = [(ROWLING, TRANSLATED), (HERBERT, ENGLISH_BIO), (ENDE, TRANSLATED)];
+        write_bios(&directory, "de", &german);
+        write_bios(&directory, "en", &[(ENDE, ENGLISH_BIO), (ROWLING, ENGLISH_BIO)]);
+        write_texts(&directory, "titles-de", &[(13, "Momo, übersetzt")]);
+        let site = Site::from_release(&directory).unwrap();
+        let text = |number, text: &str| vec![(number, text.to_string())];
+        let bios = [("en", text(ENDE, ENGLISH_BIO)), ("de", text(ROWLING, TRANSLATED))];
+        assert_eq!(
+            site.bios_in(&directory),
+            bios.map(|(code, bio)| (code.to_string(), bio))
+        );
+        assert_eq!(site.translated_titles(&directory)[1].1, text(13, "Momo, übersetzt"));
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn databases_are_written_in_parts_with_aligned_sections() {
+        let directory = scratch("parts");
+        let sections =
+            vec![("meta".to_string(), vec![1; 5]), ("works".to_string(), vec![2; 9])];
+        write(&sections, MONTH, &directory, 64).unwrap();
+        let index = std::fs::read(directory.join("books.json")).unwrap();
+        let index: serde_json::Value = serde_json::from_slice(&index).unwrap();
+        assert_eq!(index["parts"], serde_json::json!(["books.bin.000", "books.bin.001"]));
+        let parts = ["books.bin.000", "books.bin.001"];
+        let whole =
+            parts.map(|name| std::fs::read(directory.join(name)).unwrap()).concat();
+        assert_eq!(index["size"], whole.len());
+        assert_eq!(index["sha256"], hex(&Sha256::digest(&whole)));
+        for (entry, (name, bytes)) in sections.iter().enumerate() {
+            let entry = &whole[12 + entry * ENTRY_BYTES..][..ENTRY_BYTES];
+            let number = |at: usize| {
+                u64::from_le_bytes(entry[at..at + 8].try_into().unwrap()) as usize
+            };
+            let start = number(NAME_BYTES);
+            assert!(entry.starts_with(name.as_bytes()) && start % ALIGNMENT == 0);
+            assert_eq!(&whole[start..start + number(NAME_BYTES + 8)], bytes);
+        }
         std::fs::remove_dir_all(directory).unwrap();
     }
 }

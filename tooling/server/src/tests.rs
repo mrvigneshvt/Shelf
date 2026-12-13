@@ -1,348 +1,531 @@
-use crate::images::{Images, key};
-use crate::library::{Library, Member, WEB, isbn_key, shortened};
-use crate::pages::local_title;
-use crate::translated::Translated;
-use crate::{App, assets, router};
-use axum::Router;
-use axum::body::Body;
-use axum::http::{Request, Response, StatusCode, header};
-use builder::dumps::Authors;
-use builder::reader::isbn_of;
-use builder::release::{Published, Series, merged_manifest, write_manifest};
-use builder::segment::{self, Meta, Popularity, Work};
-use builder::sidecar::{self, EXTRAS, Edition, Extras, Person};
-use builder::works::Works;
-use builder::{LANGUAGES, translations, web};
-use http_body_util::BodyExt;
-use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Arc, OnceLock};
+use crate::{Directories, router};
+use axum::{
+    Router,
+    body::{Body, to_bytes},
+    http::{HeaderMap, Request, StatusCode, header},
+};
+use serde_json::{Value, json};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    sync::atomic::{AtomicU32, Ordering},
+};
 use tower::ServiceExt;
 
-mod api;
-mod lab;
-mod routes;
+const CATALOGUE: &str = "catalogue-2026-11-05";
+const FACTS: &str = r#"
+{"kind":"work","id":"10","field":"award","value":"Smarties Prize","detail":"won","year":1997}
+{"kind":"work","id":"10","field":"main_character","value":"Harry <b>Potter</b>","year":null}
+{"kind":"work","id":"10","field":"related_work","value":"Harry Potter and the Chamber of Secrets","detail":"sequel","year":null}
+{"kind":"work","id":"10","field":"tag","value":"magic-school","year":null}
+{"kind":"work","id":"10","field":"price","value":"12.00","detail":"EUR","store":"Thalia","fetched":NOW,"sources":["https://www.thalia.de/x"],"year":null}
+{"kind":"work","id":"12","field":"summary","value":"Auf Arrakis gibt es Gewürz.","language":"de","year":null}
+{"kind":"author","id":"100","field":"born","value":"1965-07-31","year":null}
+{"kind":"author","id":"100","field":"influence","value":"Asimov, Isaac","year":null}
+{"kind":"author","id":"100","field":"influence","value":"Isaac Asimov","year":null}
+{"kind":"author","id":"100","field":"award","value":"Golden Duck","detail":"won","year":2000}
+"#;
 
-const RELEASE: &str = "2026-11-05";
-const STONE_ISBN: &str = "9780747532699";
-const GERMAN_STONE: u32 = 2_000_010;
-const GERMAN_PRISONER: u32 = 2_000_011;
-const SWEDISH_LATER: u32 = 2_000_020;
-const ROWLING_TWIN: u32 = 103;
-const COVER_URL: &str = "https://covers.openlibrary.org/b/id/300-L.jpg";
-const GERMAN_COVER_KEY: u32 = 355_155_167;
-const ENGLISH_BIO: &str = "British author of the Harry Potter books.";
-const GERMAN_BIO: &str = "Britische Autorin, die die Bücher über Harry Potter schrieb.";
+static NUMBER: AtomicU32 = AtomicU32::new(0);
 
-static SCRATCH: AtomicU32 = AtomicU32::new(0);
-
-fn scratch(name: &str) -> PathBuf {
-    let number = SCRATCH.fetch_add(1, Ordering::Relaxed);
-    let directory = std::env::temp_dir()
-        .join(format!("shelf-server-{}-{number}-{name}", std::process::id()));
-    std::fs::create_dir_all(&directory).unwrap();
-    directory
+/// A site of its own on disk, deleted afterwards.
+struct Test {
+    directory: PathBuf,
+    router: Router,
 }
 
-fn work<'a>(id: u32, title: &'a str, authors: &'a [u32], tags: &'a [u8]) -> Work<'a> {
-    Work {
-        id,
-        title,
-        subtitle: "",
-        alternate: "",
-        authors,
-        year: 0,
-        cover: 0,
-        tags,
-        themes: &[],
-        series: None,
-        description: "",
-        translated: false,
-        isbns: &[],
-        library_cover: None,
-    }
+struct Answer {
+    status: StatusCode,
+    headers: HeaderMap,
+    text: String,
 }
 
-fn popularity(id: u32, score: f32) -> Popularity {
-    Popularity { id, score, readers: 0, ratings: 0, mean_rating: 0.0, editions: 1 }
-}
-
-fn rated(id: u32, score: f32) -> Popularity {
-    let found = popularity(id, score);
-    Popularity {
-        readers: 12_345,
-        ratings: 1_500,
-        mean_rating: 4.47,
-        editions: 34,
-        ..found
-    }
-}
-
-fn tag(slug: &str) -> u8 {
-    builder::tags::tag(slug)
-}
-
-fn extras(work: u32, publisher: &str) -> Extras {
-    Extras {
-        work,
-        descriptions: vec![("fr".to_string(), "Un garçon apprend la magie.".to_string())],
-        identifiers: ["ol:OL82563W", "wikidata:Q43361", "pg:1342"]
-            .map(String::from)
-            .to_vec(),
-        titles: [
-            ("ja", "ハリー・ポッターと賢者の石"),
-            ("de", "harry potter und der stein der weisen"),
-            ("fr", "Harry Potter à l'école des sorciers"),
-            ("fr", "Harry Potter and the Philosopher's Stone"),
-            ("it", "Harry Potter and the Philosopher's Stone"),
-        ]
-        .map(|(code, title)| (code.to_string(), title.to_string()))
-        .to_vec(),
-        translators: vec!["Klaus Fritz".to_string()],
-        original_title: "Harry Potter and the Philosopher's Stone".to_string(),
-        editions: vec![Edition {
-            year: 1997,
-            publisher: publisher.to_string(),
-            isbn: STONE_ISBN.to_string(),
-            format: 1,
-            identifier: String::new(),
-            cover: 300,
-            language: "en".to_string(),
-            price: "GBP 10.99".to_string(),
-        }],
-        contributors: vec![("illustrator".to_string(), "Mary GrandPré".to_string())],
-    }
-}
-
-struct Language<'a> {
-    code: &'a str,
-    works: Vec<Work<'a>>,
-    ranks: Vec<Popularity>,
-    aliases: Vec<(u32, u32)>,
-    extras: Vec<Extras>,
-}
-
-fn write_language(
-    directory: &Path,
-    language: &Language,
-    authors: &Authors,
-) -> Vec<Published> {
-    let index = LANGUAGES.iter().position(|&code| code == language.code).unwrap();
-    let meta = Meta { language: index, pack: "core", month: RELEASE, base: RELEASE };
-    let core = segment::segment(&meta, &language.works, &[], authors);
-    let ranks = segment::ranks(
-        index,
-        RELEASE,
-        &language.works,
-        &language.ranks,
-        authors,
-        &language.aliases,
-    );
-    let code = language.code;
-    let extras = sidecar::extras_file(RELEASE, code, &language.extras);
-    let files = [
-        (format!("{code}-core-{RELEASE}.bin"), core),
-        (format!("{code}-ranks-{RELEASE}.bin"), ranks),
-        (format!("extras-{code}.bin"), extras),
-    ];
-    for (name, bytes) in &files {
-        std::fs::write(directory.join(name), bytes).unwrap();
-    }
-    let published = |pack: &str, file: &str| Published {
-        language: index,
-        pack: pack.to_string(),
-        month: RELEASE.to_string(),
-        file: file.to_string(),
-    };
-    vec![published("core", &files[0].0), published("ranks", &files[1].0)]
-}
-
-fn write_release(directory: &Path) {
-    let mut authors = Authors::default();
-    authors.add(100, "J. K. Rowling");
-    authors.add(101, "Frank Herbert");
-    authors.add(102, "Isaac Asimov");
-    authors.add(ROWLING_TWIN, "J. K. Rowling");
-    let potter = Series { name: "Harry Potter".to_string(), members: vec![10, 11] };
-    let german_potter = Series {
-        name: "Harry-Potter-Reihe".to_string(),
-        members: vec![11, GERMAN_STONE, GERMAN_PRISONER],
-    };
-    let swedish_potter =
-        Series { name: "Harry Potter".to_string(), members: vec![10, SWEDISH_LATER] };
-    let fantasy = [tag("fiction"), tag("fantasy"), tag("childrens")];
-    let space = [tag("fiction"), tag("science-fiction")];
-    let mut stone =
-        work(10, "Harry Potter and the Philosopher's Stone", &[100], &fantasy);
-    stone.year = 1997;
-    stone.cover = 300;
-    stone.description = "A boy learns he is a wizard.";
-    stone.series = Some((&potter, 1));
-    let isbns = [isbn_key(STONE_ISBN).unwrap()];
-    stone.isbns = &isbns;
-    let mut chamber =
-        work(11, "Harry Potter and the Chamber of Secrets", &[100], &fantasy);
-    chamber.series = Some((&potter, 2));
-    let english_prisoner_title = "Harry Potter and the Prisoner of Azkaban";
-    let english_prisoner =
-        work(GERMAN_PRISONER, english_prisoner_title, &[100], &fantasy);
-    let mut dune = work(12, "Dune", &[101], &space);
-    dune.year = 1965;
-    dune.cover = 301;
-    let foundation = work(13, "Foundation", &[102], &space);
-    let mut german =
-        work(GERMAN_STONE, "Harry Potter und der Stein der Weisen", &[100], &fantasy);
-    german.description = "Ein Junge erfährt, dass er ein Zauberer ist.";
-    german.library_cover = Some((1, GERMAN_COVER_KEY));
-    german.series = Some((&german_potter, 1));
-    let prisoner_title = "Harry Potter und der Gefangene von Askaban";
-    let mut prisoner = work(GERMAN_PRISONER, prisoner_title, &[ROWLING_TWIN], &fantasy);
-    prisoner.series = Some((&german_potter, 3));
-    let mut german_chamber =
-        work(11, "Harry Potter und die Kammer des Schreckens", &[100], &fantasy);
-    german_chamber.series = Some((&german_potter, 2));
-    let mut swedish_stone = work(10, "Harry Potter och de vises sten", &[100], &fantasy);
-    swedish_stone.series = Some((&swedish_potter, 1));
-    let mut swedish_later = work(SWEDISH_LATER, "Nästa serie, del ett", &[100], &fantasy);
-    swedish_later.series = Some((&swedish_potter, 5));
-    let english = Language {
-        code: "en",
-        ranks: vec![
-            rated(10, 900.0),
-            popularity(11, 500.0),
-            popularity(12, 800.0),
-            popularity(13, 300.0),
-        ],
-        works: vec![stone, chamber, dune, foundation, english_prisoner],
-        aliases: vec![(9, 12)],
-        extras: vec![extras(10, "Bloomsbury")],
-    };
-    let german = Language {
-        code: "de",
-        ranks: vec![popularity(GERMAN_STONE, 400.0), popularity(GERMAN_PRISONER, 200.0)],
-        works: vec![german_chamber, german, prisoner],
-        aliases: Vec::new(),
-        extras: vec![extras(GERMAN_STONE, "Carlsen")],
-    };
-    let sand = Series { name: "Sandvärlden".to_string(), members: vec![12, 13] };
-    let mut swedish_dune = work(12, "Dune", &[101], &space);
-    swedish_dune.series = Some((&sand, 1));
-    let mut swedish_foundation = work(13, "Stiftelsen", &[102], &space);
-    swedish_foundation.series = Some((&sand, 2));
-    let swedish = Language {
-        code: "sv",
-        ranks: vec![
-            popularity(10, 100.0),
-            popularity(12, 20.0),
-            popularity(13, 10.0),
-            popularity(SWEDISH_LATER, 50.0),
-        ],
-        works: vec![swedish_stone, swedish_dune, swedish_foundation, swedish_later],
-        aliases: Vec::new(),
-        extras: Vec::new(),
-    };
-    let none = directory.join("none");
-    for language in [&english, &german, &swedish] {
-        let published = write_language(directory, language, &authors);
-        let index = builder::language_index(language.code);
-        write_manifest(&none, directory, index, true, &published);
-    }
-    let manifest = merged_manifest(directory, &["en", "de", "sv"]);
-    std::fs::write(directory.join("manifest.json"), manifest).unwrap();
-    let merged = |kind: &str| -> Vec<PathBuf> {
-        ["en", "de", "sv"]
-            .iter()
-            .map(|code| directory.join(format!("{kind}-{code}.bin")))
-            .collect()
-    };
-    let extras = sidecar::merge(EXTRAS, &merged("extras")).unwrap();
-    std::fs::write(directory.join("extras.bin"), extras).unwrap();
-    let rowling = Person {
-        number: 100,
-        bio: ENGLISH_BIO.to_string(),
-        names: vec!["Joanne Rowling".to_string()],
-        identifiers: vec!["viaf:116796842".to_string()],
-        ..Person::default()
-    };
-    let people = sidecar::people_file(RELEASE, "en", &[rowling]);
-    std::fs::write(directory.join("people.bin"), people).unwrap();
-    let works = Works {
-        languages: ["en", "de", "sv"].map(str::to_string).to_vec(),
-        works: vec![
-            (10, vec![(0, 10), (1, GERMAN_STONE), (2, 10)]),
-            (11, vec![(0, 11), (1, 11)]),
-        ],
-        aliases: vec![(5, 10)],
-        authors: vec![(ROWLING_TWIN, 100)],
-    };
-    std::fs::write(directory.join("works.bin"), works.encode()).unwrap();
-}
-
-fn release() -> &'static Path {
-    static DIRECTORY: OnceLock<PathBuf> = OnceLock::new();
-    DIRECTORY.get_or_init(|| {
-        let directory = scratch("release");
-        write_release(&directory);
+impl Test {
+    fn prepare(catalogues: &[&str], facts: &str) -> PathBuf {
+        let number = NUMBER.fetch_add(1, Ordering::Relaxed);
+        let name = format!("shelf-site-{}-{number}", std::process::id());
+        let directory = std::env::temp_dir().join(name);
+        for catalogue in catalogues {
+            copy(&directory.join(catalogue));
+        }
+        fs::create_dir_all(directory.join("data/sitemap")).unwrap();
+        let facts = facts.replace("NOW", &crate::shelf::now().to_string());
+        fs::write(directory.join("data/facts.jsonl"), facts).unwrap();
         directory
+    }
+
+    fn start(directory: PathBuf) -> Test {
+        let router = router(Directories {
+            catalogues: directory.clone(),
+            data: directory.join("data"),
+            covers: directory.join("covers"),
+        });
+        Test { directory, router }
+    }
+
+    fn new() -> Test {
+        Test::start(Test::prepare(&[CATALOGUE], FACTS))
+    }
+
+    async fn send(&self, request: Request<Body>) -> Answer {
+        let response = self.router.clone().oneshot(request).await.unwrap();
+        let (parts, body) = response.into_parts();
+        let text = to_bytes(body, usize::MAX).await.unwrap();
+        Answer {
+            status: parts.status,
+            headers: parts.headers,
+            text: String::from_utf8_lossy(&text).into_owned(),
+        }
+    }
+
+    async fn get(&self, address: &str) -> Answer {
+        self.send(Request::get(address).body(Body::empty()).unwrap()).await
+    }
+
+    async fn page(&self, address: &str) -> String {
+        let answer = self.get(address).await;
+        assert_eq!(answer.status, StatusCode::OK, "{address}");
+        answer.text
+    }
+
+    async fn json(&self, address: &str) -> Value {
+        serde_json::from_str(&self.page(address).await).unwrap()
+    }
+
+    async fn ids(&self, address: &str) -> Vec<u64> {
+        let found = self.json(address).await;
+        let results = found["results"].as_array().unwrap();
+        results.iter().map(|book| book["id"].as_u64().unwrap()).collect()
+    }
+
+    async fn redirect(&self, address: &str) -> (u16, String) {
+        let answer = self.get(address).await;
+        (answer.status.as_u16(), answer.header(header::LOCATION))
+    }
+}
+
+impl Drop for Test {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.directory);
+    }
+}
+
+impl Answer {
+    fn header(&self, name: header::HeaderName) -> String {
+        let value = self.headers.get(name).and_then(|value| value.to_str().ok());
+        value.unwrap_or_default().to_string()
+    }
+}
+
+fn copy(to: &Path) {
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests").join(CATALOGUE);
+    fs::create_dir_all(to).unwrap();
+    for name in ["books.bin.000", "books.json"] {
+        fs::copy(fixture.join(name), to.join(name)).unwrap();
+    }
+}
+
+#[tokio::test]
+async fn searches_find_titles_authors_and_misspellings() {
+    let test = Test::new();
+    let first = async |query: &str| {
+        let found = test.ids(&format!("/api/v1/search?q={query}")).await;
+        found.first().copied()
+    };
+    for query in ["harry+potter", "philosopher", "PHILOSOPHER%27S+ston", "philosofers"] {
+        assert_eq!(first(query).await, Some(10), "{query}");
+    }
+    assert_eq!(first("dune").await, Some(12));
+    assert_eq!(first("dun").await, Some(12));
+    assert_eq!(first("frank+herbert").await, Some(12));
+    assert!(first("foundation+herbert").await.is_some());
+    assert_eq!(first("stiftelsen").await, Some(13));
+    assert_eq!(first("xyzzy").await, None);
+    assert_eq!(first("%22%25").await, None);
+    let found = test.ids("/api/v1/search?q=harry").await;
+    let mut unique = found.clone();
+    unique.dedup();
+    assert_eq!(found, unique);
+}
+
+#[tokio::test]
+async fn filters_narrow_lists_and_totals() {
+    let test = Test::new();
+    let german = test.json("/api/v1/search?q=harry&language=de").await;
+    assert_eq!(german["results"][0]["title"], "Harry Potter und der Stein der Weisen");
+    assert_eq!(test.ids("/api/v1/search?q=harry&cover=true").await, [10]);
+    assert_eq!(test.ids("/api/v1/search?year_from=1960&year_to=1970").await, [12]);
+    assert_eq!(test.ids("/api/v1/search?author=102").await, [13]);
+
+    let all = test.json("/api/v1/catalogue/en").await;
+    assert_eq!((&all["total"], &all["more"]), (&5.into(), &false.into()));
+    let fantasy = test.json("/api/v1/catalogue/en?tag=fantasy").await;
+    let tags = test.json("/api/v1/tags").await;
+    let tags = tags["tags"].as_array().unwrap();
+    let listed = tags.iter().find(|tag| tag["slug"] == "fantasy").unwrap();
+    assert_eq!((&fantasy["total"], &listed["works"]), (&3.into(), &3.into()));
+    let unknown = test.json("/api/v1/catalogue/en?tag=nothing").await;
+    assert_eq!(unknown["total"], 0);
+
+    let by_title = test.ids("/api/v1/catalogue/en?sort=title").await;
+    assert_eq!(by_title[..2], [12, 13]);
+    let works = test.json("/api/v1/authors/100/works?cover=true").await;
+    assert_eq!((&works["total"], &works["results"][0]["id"]), (&1.into(), &10.into()));
+}
+
+#[tokio::test]
+async fn cursors_walk_a_whole_catalogue() {
+    let test = Test::new();
+    let mut found = Vec::new();
+    let mut cursor = "0".to_string();
+    loop {
+        let address = format!("/api/v1/catalogue/en?limit=2&cursor={cursor}");
+        let page = test.json(&address).await;
+        found.extend(test.ids(&address).await);
+        match page["next"].as_str() {
+            Some(next) => cursor = next.to_string(),
+            None => break assert_eq!(page["more"], false),
+        }
+    }
+    assert_eq!(found, test.ids("/api/v1/catalogue/en").await);
+    assert_eq!(found.len(), 5);
+    assert!(test.ids("/api/v1/catalogue/en?cursor=4000000").await.is_empty());
+}
+
+#[tokio::test]
+async fn invalid_parameters_are_named() {
+    let test = Test::new();
+    for (address, message) in [
+        ("search?q=x&limit=0", "limit must be 1-250"),
+        ("search?page=51", "page must be 1-50"),
+        ("search?page=50&limit=250", "page * limit must be 1-2500"),
+        ("search?cursor=-1", "cursor must be a number"),
+        ("search?q=x&cursor=2490", "cursor + limit must be 1-2500"),
+        ("search?language=xx", "language must be a catalogue code like en or de"),
+        ("search?cover=maybe", "cover must be true or false"),
+        ("search?year_from=x", "year_from must be a number"),
+        ("similar/10?limit=51", "limit must be 1-50"),
+        ("authors?q=x&limit=21", "limit must be 1-20"),
+        ("works?ids=", "ids needs 1-50 values"),
+        ("works/x", "work id must be a number"),
+        ("recommend?ids=1,2,3,4,5,6,7,8,9,10,11", "ids needs 1-10 values"),
+        ("isbn/123", "not a valid ISBN"),
+        (
+            "catalogue/en?sort=bad",
+            "sort must be one of popular, year, newest, title, rating",
+        ),
+    ] {
+        let answer = test.get(&format!("/api/v1/{address}")).await;
+        assert_eq!(answer.status, StatusCode::BAD_REQUEST, "{address}");
+        let error = json!({ "code": "invalid_parameter", "message": message });
+        let found: Value = serde_json::from_str(&answer.text).unwrap();
+        assert_eq!(found["error"], error, "{address}");
+    }
+    for address in
+        ["works/999", "authors/999", "series/12345", "nix", "isbn/9780306406157"]
+    {
+        let answer = test.get(&format!("/api/v1/{address}")).await;
+        assert_eq!(answer.status, StatusCode::NOT_FOUND, "{address}");
+        assert!(answer.text.contains(r#""code":"not_found""#), "{address}");
+    }
+}
+
+#[tokio::test]
+async fn books_are_merged_across_languages() {
+    let test = Test::new();
+    let book = test.json("/api/v1/works/10?language=de").await;
+    assert_eq!(book["title"], "Harry Potter und der Stein der Weisen");
+    assert_eq!(
+        book["description"]["text"],
+        "Ein Junge erfährt, dass er ein Zauberer ist."
+    );
+    assert_eq!(book["languages"].as_array().unwrap().len(), 3);
+    assert_eq!(
+        book["series"],
+        json!({ "id": 10, "name": "Harry-Potter-Reihe", "position": 1, "next": 11 })
+    );
+    let english = test.json("/api/v1/works/10").await;
+    assert_eq!(english["isbns"], json!(["9780747532699"]));
+    assert_eq!(english["stats"]["readers"], 12_345);
+    assert_eq!(
+        english["editions"][0]["list_price"],
+        json!({ "amount": "10.99", "currency": "GBP" })
+    );
+    assert_eq!(
+        english["records"][1],
+        json!({
+            "source": "wikidata",
+            "id": "Q43361",
+            "url": "https://www.wikidata.org/wiki/Q43361",
+        })
+    );
+
+    let series = test.json("/api/v1/series/10").await;
+    let volumes = series["works"].as_array().unwrap().iter();
+    let positions: Vec<&Value> = volumes.map(|volume| &volume["position"]).collect();
+    assert_eq!(positions, [1, 2, 3]);
+    assert_eq!(test.json("/api/v1/series/2000011").await["id"], 10);
+    assert!(!test.ids("/api/v1/similar/12").await.contains(&12));
+    assert!(!test.ids("/api/v1/recommend?ids=12").await.contains(&12));
+}
+
+#[tokio::test]
+async fn facts_and_translations_complete_the_catalogue() {
+    let test = Test::new();
+    let book = test.page("/b/10/en").await;
+    assert!(book.contains("Smarties Prize (won, 1997)"));
+    assert!(book.contains("Harry &#60;b&#62;Potter") && !book.contains("Harry <b>"));
+    assert!(book.contains(r#"<a href="/b/11/en">Harry Potter and the Chamber"#));
+    assert!(book.contains("<span>Magic School</span>"));
+    assert!(test.page("/b/10/de").await.contains("12.00 EUR"));
+    assert_eq!(
+        test.json("/api/v1/works/10?language=de").await["buy"][0]["store"],
+        "Thalia"
+    );
+
+    let author = test.page("/a/100/en").await;
+    assert!(author.contains("31 July 1965"));
+    assert!(author.contains(r#"<a href="/a/102/en">Isaac Asimov</a>"#));
+    assert!(author.contains("Golden Duck — won 2000"));
+    assert!(author.contains("British author of the Harry Potter books."));
+    let german = test.page("/a/100/de").await;
+    assert!(
+        german.contains("Britische Autorin") && german.contains("Translated biography.")
+    );
+}
+
+#[tokio::test]
+async fn pages_have_one_address() {
+    let test = Test::new();
+    for (address, status, target) in [
+        ("/b/5", 301, "/b/10"),
+        ("/b/9/en", 301, "/b/12/en"),
+        ("/b/2000010/de", 301, "/b/10/de"),
+        ("/b/010/en", 301, "/b/10/en"),
+        ("/b/10/en/", 301, "/b/10/en"),
+        ("/b/10/en?utm_source=x", 301, "/b/10/en"),
+        ("/b/13/de", 301, "/b/13"),
+        ("/a/100", 301, "/a/100/en"),
+        ("/a/103/de", 301, "/a/100/de"),
+        ("/a/101/de", 301, "/a/101/en"),
+        ("/a/100/en?p=9", 301, "/a/100/en"),
+        ("/series/11", 301, "/series/11/en"),
+        ("/l/en?p=0", 301, "/l/en"),
+        ("/s?q=dune&x=1", 301, "/s?q=dune"),
+        ("/s?q=0-7475-3269-9", 303, "/b/10/en"),
+        ("/s", 303, "/"),
+        ("/isbn/9780747532699", 303, "/b/10/en"),
+        ("/books", 308, "/"),
+        ("/books/sitemap/en-0.xml", 308, "/sitemap/en-0.xml"),
+        ("/api/v1/works/5?language=de", 301, "/api/v1/works/10?language=de"),
+        ("/api/v1/search/?q=dune", 301, "/api/v1/search?q=dune"),
+    ] {
+        assert_eq!(
+            test.redirect(address).await,
+            (status, target.to_string()),
+            "{address}"
+        );
+    }
+    for address in ["/b/999", "/b/x", "/b/10/en/x/y", "/a/999", "/a/100/xx", "/l/xx"] {
+        let answer = test.get(address).await;
+        assert_eq!(answer.status, StatusCode::NOT_FOUND, "{address}");
+        assert!(answer.text.contains("This book is not on the shelf"), "{address}");
+    }
+}
+
+#[tokio::test]
+async fn answers_are_cached_until_the_data_changes() {
+    let test = Test::new();
+    let answer = test.get("/b/10/en").await;
+    let version = answer.header(header::ETAG);
+    assert!(answer.header(header::CACHE_CONTROL).contains("s-maxage=604800"));
+    for known in [version.clone(), format!("\"x\", {version}")] {
+        let request = Request::get("/b/10/en").header(header::IF_NONE_MATCH, known);
+        let answer = test.send(request.body(Body::empty()).unwrap()).await;
+        assert_eq!((answer.status, answer.text.len()), (StatusCode::NOT_MODIFIED, 0));
+    }
+    for address in ["/random", "/api/v1/random"] {
+        let answer = test.get(address).await;
+        assert_eq!(answer.header(header::CACHE_CONTROL), "no-store", "{address}");
+        assert_eq!(answer.header(header::ETAG), "", "{address}");
+    }
+    assert_eq!(test.get("/b/999").await.header(header::CACHE_CONTROL), "");
+}
+
+#[tokio::test]
+async fn only_complete_catalogues_are_loaded() {
+    let newer = "catalogue-2026-11-05-1";
+    let directory = Test::prepare(&[CATALOGUE, newer], "");
+    fs::remove_file(directory.join(newer).join("books.json")).unwrap();
+    let test = Test::start(directory);
+    assert_eq!(test.ids("/api/v1/search?q=dune").await, [12]);
+
+    let directory = Test::prepare(&[CATALOGUE], "");
+    let part = directory.join(CATALOGUE).join("books.bin.000");
+    let content = fs::read(&part).unwrap();
+    fs::write(&part, &content[..content.len() - 1]).unwrap();
+    let test = Test::start(directory);
+    let api = test.get("/api/v1/search?q=dune").await;
+    assert_eq!(api.status, StatusCode::SERVICE_UNAVAILABLE);
+    assert!(api.text.contains(r#""code":"unavailable""#));
+    assert_eq!(test.get("/b/10/en").await.status, StatusCode::SERVICE_UNAVAILABLE);
+}
+
+#[tokio::test]
+async fn sitemaps_come_from_disk() {
+    let test = Test::new();
+    assert_eq!(test.get("/sitemap.xml").await.status, StatusCode::NOT_FOUND);
+    let data = test.directory.join("data");
+    crate::write_sitemap(&test.directory.join(CATALOGUE), &data).unwrap();
+    let index = test.page("/sitemap.xml").await;
+    assert!(index.contains("<loc>https://shlf.bid/sitemap/de-0.xml</loc>"));
+    let german = test.page("/sitemap/de-0.xml").await;
+    for entry in [
+        "<loc>https://shlf.bid/l/de</loc>",
+        "<loc>https://shlf.bid/b/10/de</loc><image:image><image:loc>\
+         https://shlf.bid/b/2000010/de/320.avif</image:loc>",
+        "<loc>https://shlf.bid/a/100/de</loc>",
+        "<loc>https://shlf.bid/series/10/de</loc>",
+    ] {
+        assert!(german.contains(entry), "{entry}");
+    }
+    for address in ["/sitemap/..%2Ffacts.jsonl", "/sitemap/xx-0.xml"] {
+        assert_eq!(test.get(address).await.status, StatusCode::NOT_FOUND, "{address}");
+    }
+}
+
+#[tokio::test]
+async fn missing_texts_are_requested_once() {
+    let test = Test::new();
+    let (data, output) = (test.directory.join("data"), test.directory.join("requests"));
+    fs::create_dir_all(&output).unwrap();
+    fs::write(output.join("requests-fr.jsonl"), "outdated").unwrap();
+    let catalogue = test.directory.join(CATALOGUE);
+    crate::write_requests(&catalogue, &data, &output).unwrap();
+    let mut files = fs::read_dir(&output).unwrap().map(|file| file.unwrap().file_name());
+    assert!(files.all(|name| name == "requests-en.jsonl" || name == "requests-sv.jsonl"));
+    let request = fs::read_to_string(output.join("requests-sv.jsonl")).unwrap();
+    let request: Value = serde_json::from_str(request.trim()).unwrap();
+    let expected = json!({
+        "work": 12,
+        "title": "Dune",
+        "source_title": "Dune",
+        "authors": ["Frank Herbert"],
+        "source_language": "de",
+        "text": "Auf Arrakis gibt es Gewürz.",
+    });
+    assert_eq!(request, expected);
+}
+
+/// Where `value` differs from its schema in `openapi.json`, fields without a schema
+/// included.
+fn mismatch(spec: &Value, schema: &Value, value: &Value, path: &str) -> Option<String> {
+    let mut schemas = vec![schema];
+    let mut index = 0;
+    while let Some(&schema) = schemas.get(index) {
+        if let Some(name) = schema["$ref"].as_str() {
+            schemas.push(spec.pointer(name.trim_start_matches('#')).unwrap());
+        }
+        schemas.extend(schema["allOf"].as_array().into_iter().flatten());
+        index += 1;
+    }
+    let fits = |kind: &str| match kind {
+        "object" => value.is_object(),
+        "array" => value.is_array(),
+        "string" => value.is_string(),
+        "integer" => value.is_u64(),
+        "number" => value.is_number(),
+        "boolean" => value.is_boolean(),
+        _ => false,
+    };
+    for schema in &schemas {
+        if schema["type"].as_str().is_some_and(|kind| !fits(kind)) {
+            return Some(format!("{path} is not {}", schema["type"]));
+        }
+        if schema["enum"].as_array().is_some_and(|known| !known.contains(value)) {
+            return Some(format!("{path} has an unknown value"));
+        }
+        let required = schema["required"].as_array().into_iter().flatten();
+        let mut missing =
+            required.filter(|name| value.get(name.as_str().unwrap()).is_none());
+        if let Some(name) = missing.next() {
+            return Some(format!("{path} lacks {name}"));
+        }
+    }
+    if let Some(items) = value.as_array() {
+        let schema = schemas.iter().find(|schema| schema["items"].is_object())?;
+        let mut found = items.iter().zip(0..);
+        return found.find_map(|(item, index)| {
+            mismatch(spec, &schema["items"], item, &format!("{path}[{index}]"))
+        });
+    }
+    let mut fields = value.as_object()?.iter();
+    fields.find_map(|(name, value)| {
+        let mut known =
+            schemas.iter().filter_map(|schema| schema["properties"].get(name));
+        let path = format!("{path}.{name}");
+        match known.next() {
+            Some(schema) => mismatch(spec, schema, value, &path),
+            None => Some(format!("{path} is not documented")),
+        }
     })
 }
 
-fn app_with(library: Option<Library>, images: &Path) -> Router {
-    let app = App::new(library, Images::new(images.to_path_buf()));
-    router(Arc::new(app))
+#[tokio::test]
+async fn answers_match_the_published_specification() {
+    let test = Test::new();
+    let spec: Value =
+        serde_json::from_str(include_str!("../static/openapi.json")).unwrap();
+    let mut documented: Vec<&String> =
+        spec["paths"].as_object().unwrap().keys().collect();
+    documented.retain(|path| path.starts_with("/api/"));
+    for (path, address) in [
+        ("/api/v1/search", "search?q=harry"),
+        ("/api/v1/search", "search?tag=fantasy&limit=1"),
+        ("/api/v1/suggest", "suggest?q=ha"),
+        ("/api/v1/suggest", "suggest?q=rowling"),
+        ("/api/v1/works", "works?ids=10,2000010,999"),
+        ("/api/v1/works/{id}", "works/10"),
+        ("/api/v1/works/{id}", "works/10?language=de"),
+        ("/api/v1/works/{id}", "works/13?language=sv"),
+        ("/api/v1/similar/{id}", "similar/12"),
+        ("/api/v1/recommend", "recommend?ids=10,12"),
+        ("/api/v1/random", "random"),
+        ("/api/v1/random", "random?tag=fantasy&language=de"),
+        ("/api/v1/authors", "authors?q=rowling"),
+        ("/api/v1/authors/{id}", "authors/100?language=de"),
+        ("/api/v1/authors/{id}", "authors/102"),
+        ("/api/v1/authors/{id}/works", "authors/100/works?limit=1"),
+        ("/api/v1/series", "series?q=harry"),
+        ("/api/v1/series/{id}", "series/11?language=de"),
+        ("/api/v1/isbn", "isbn?isbns=9780747532699,9780306406157,abc"),
+        ("/api/v1/isbn/{isbn}", "isbn/0747532699"),
+        ("/api/v1/isbn/{isbn}/check", "isbn/9780747532699/check"),
+        ("/api/v1/isbn/{isbn}/check", "isbn/nothing/check"),
+        ("/api/v1/languages", "languages"),
+        ("/api/v1/tags", "tags?language=sv"),
+        ("/api/v1/catalogue/{language}", "catalogue/de?limit=1&sort=year"),
+    ] {
+        let answer = test.json(&format!("/api/v1/{address}")).await;
+        let content = &spec["paths"][path]["get"]["responses"]["200"]["content"];
+        let content = &content["application/json"];
+        assert_eq!(mismatch(&spec, &content["schema"], &answer, address), None);
+        let example = &content["example"];
+        assert_eq!(mismatch(&spec, &content["schema"], example, path), None);
+        documented.retain(|known| *known != path);
+    }
+    assert_eq!(documented, Vec::<&String>::new(), "untested endpoints");
 }
 
-/// The website database of the fixture release, with a German bio for Rowling.
-fn database() -> &'static Path {
-    static FILE: OnceLock<PathBuf> = OnceLock::new();
-    FILE.get_or_init(|| {
-        let directory = scratch("web");
-        let bios = BTreeMap::from([(100, GERMAN_BIO.to_string())]);
-        std::fs::write(directory.join("bios-de.bin"), translations::file(&bios)).unwrap();
-        web::build(release(), &directory.join(WEB), &directory).unwrap();
-        directory.join(WEB)
-    })
-}
-
-fn release_app() -> Router {
-    app_with(Some(Library::open(release()).expect("fixture")), &scratch("images"))
-}
-
-fn app() -> Router {
-    app_with(Some(Library::open(database()).expect("fixture")), &scratch("images"))
-}
-
-async fn send(app: &Router, request: Request<Body>) -> Response<Body> {
-    app.clone().oneshot(request).await.expect("response")
-}
-
-async fn text_of(response: Response<Body>) -> String {
-    let bytes = response.into_body().collect().await.expect("body").to_bytes();
-    String::from_utf8_lossy(&bytes).into_owned()
-}
-
-fn get(uri: &str) -> Request<Body> {
-    Request::get(uri).body(Body::empty()).expect("request")
-}
-
-fn header_of(response: &Response<Body>, name: header::HeaderName) -> &str {
-    response.headers().get(name).and_then(|value| value.to_str().ok()).unwrap_or_default()
-}
-
-async fn page(app: &Router, uri: &str) -> String {
-    let response = send(app, get(uri)).await;
-    assert_eq!(response.status(), StatusCode::OK, "{uri}");
-    text_of(response).await
-}
-
-async fn json(app: &Router, uri: &str) -> serde_json::Value {
-    let response = send(app, get(uri)).await;
-    assert_eq!(header_of(&response, header::CONTENT_TYPE), "application/json", "{uri}");
-    serde_json::from_str(&text_of(response).await).expect("json")
-}
-
-async fn redirect(app: &Router, uri: &str) -> (StatusCode, String) {
-    let response = send(app, get(uri)).await;
-    (response.status(), header_of(&response, header::LOCATION).to_string())
+#[test]
+fn assets_are_named_after_their_content() {
+    use sha2::{Digest, Sha256};
+    let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("static/s");
+    for asset in fs::read_dir(assets).unwrap() {
+        let path = asset.unwrap().path();
+        let name = path.file_name().unwrap().to_str().unwrap().to_string();
+        let hash = Sha256::digest(fs::read(&path).unwrap());
+        let hash: String = hash[..6].iter().map(|byte| format!("{byte:02x}")).collect();
+        assert_eq!(name.split('.').nth(1), Some(hash.as_str()), "run ./hash-assets.sh");
+    }
 }

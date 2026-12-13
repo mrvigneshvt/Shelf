@@ -15,7 +15,7 @@
 //!    the local time `--translate-until` (HH:MM), each language job getting an even share.
 //! 4. `release`: `<work>/out/<release>/`, patched with translations and pooled themes.
 //!    Publishing starts here: the directory holds exactly the files of a release.
-//! 5. `web`: `<work>/out/<release>-web/`, `books.bin` and `books.json` for the website;
+//! 5. `web`: `<work>/out/<release>-web/`, `books.bin` in parts and `books.json` for the website;
 //!    translated bios and titles are kept in `<work>/bios` for the next run.
 
 use crate::{Build, qa, supplement};
@@ -571,7 +571,7 @@ fn web(run: &Run, output: &Path) {
         link(&path, &view.join(file_name(&path)));
     }
     completed(&view, &run.previous());
-    let built = web::build(&view, &output.join("books.bin"), &run.bios());
+    let built = web::build(&view, output, &run.bios());
     built.unwrap_or_else(|error| panic!("web database: {error}"));
     std::fs::remove_dir_all(&view).expect("remove release view");
 }

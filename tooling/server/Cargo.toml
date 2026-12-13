@@ -1,48 +1,50 @@
 [package]
-name = "server"
+name = "shelf-site"
 version = "0.1.0"
 edition = "2024"
 description = "Shelf book pages, API and AVIF covers, served at shlf.bid"
 repository = "https://github.com/tn3w/Shelf"
 license = "MIT"
 publish = false
-build = "build.rs"
 
 [dependencies]
-askama = "0.16"
-axum = "0.8.9"
-builder = { path = "../builder" }
-image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "webp", "gif"] }
-listenfd = "1.0.2"
-mimalloc = "0.1.52"
-ravif = "0.13.0"
-reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "http2", "json"] }
-rgb = "0.8.53"
+arc-swap = "1"
+askama = { version = "0.16", default-features = false, features = ["derive", "std"] }
+axum = { version = "0.8", default-features = false, features = [
+    "http1", "json", "original-uri", "query", "tokio",
+] }
+bytemuck = { version = "1", features = ["derive"] }
+flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
+image = { version = "0.25", default-features = false, features = [
+    "gif", "jpeg", "png", "webp",
+] }
+memory-serve = { version = "2", features = ["force-embed"] }
+ravif = "0.13"
+reqwest = { version = "0.13", default-features = false, features = [
+    "hickory-dns", "http2", "json", "rustls",
+] }
+rgb = "0.8"
+rustc-hash = "2"
+rustix = { version = "1", features = ["mm"] }
 serde = { version = "1", features = ["derive"] }
-shelf_campaign = { package = "lab", path = "../lab", optional = true }
-serde_json = "1.0.154"
-sha2 = "0.11.1"
-tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "signal", "fs", "net", "sync", "time"] }
+serde_json = "1"
+sha2 = "0.11"
+tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "time"] }
+unicode-normalization = "0.1"
+zstd = { version = "0.14", default-features = false }
 
 [build-dependencies]
-brotli = "9"
-lightningcss = { version = "1.0.0-alpha.72", default-features = false }
-oxc = { version = "0.160", features = ["minifier", "codegen"] }
-sha2 = "0.11.1"
+memory-serve = "2"
+
+[dev-dependencies]
+tower = { version = "0.5", features = ["util"] }
 
 [workspace]
+
+[profile.dev.package."*"]
+opt-level = 3
 
 [profile.release]
 lto = true
 codegen-units = 1
-panic = "abort"
-
-[features]
-campaign = ["dep:shelf_campaign"]
-
-[dev-dependencies]
-http-body-util = "0.1.5"
-tower = { version = "0.5.3", features = ["util"] }
-
-[profile.dev.package."*"]
-opt-level = 3
+strip = true

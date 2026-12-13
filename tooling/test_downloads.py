@@ -60,6 +60,23 @@ class DownloadsTest(unittest.TestCase):
         self.build(new, old)
         self.assertEqual(self.fetched, ["books.bin", "small.bin"])
 
+    def test_replaced_files_are_downloaded_again(self):
+        def parts(first, updated):
+            new = release("catalogue-2026-12-12", books_bin_000=first)
+            digest = "sha256:" + hashlib.sha256(first).hexdigest()
+            new["assets"][0] |= {"updated_at": updated, "digest": digest}
+            return new
+
+        self.build(release("catalogue-2026-12-12", books_bin=BIG))
+        self.build(parts(b"new part 0", "2999-01-01T00:00:00Z"))
+        site = self.build(parts(b"new part 1", "2999-01-02T00:00:00Z"))
+        self.build(parts(b"new part 1", "2999-01-02T00:00:00Z"))
+        served = site / "catalogue-2026-12-12"
+        self.assertEqual((served / "books.bin.000").read_bytes(), b"new part 1")
+        self.assertFalse((served / "books.bin.001").exists())
+        self.assertEqual(json.loads((served / "parts.json").read_text()), {})
+        self.assertEqual(self.fetched, ["books.bin", "books.bin.000", "books.bin.000"])
+
     def test_aliases_follow_the_newest_release_and_large_files_redirect(self):
         app, older = release("v1.10.0", shelf_apk=b"apk"), release("v1.9.0")
         site = self.build(release("voices-2026-10-01", voice_gguf=BIG), app, older)

@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Publish every release on dl.shlf.bid, the Cloudflare Pages project shelf-dl.
 
-Pages takes files up to 25 MiB. A catalogue's larger files are served in parts named
-`<file>.000`, `<file>.001`, …; `parts.json` lists them with the size and SHA-256 of the
-whole file. Every other large file redirects to GitHub, as does the whole file.
+Pages takes files up to 25 MiB. The website database `books.bin` is released in such parts,
+which `books.json` lists. A catalogue's other larger files are split here into `<file>.000`,
+`<file>.001`, …; `parts.json` lists them with the size and SHA-256 of the whole file. Every other large file redirects to GitHub, as does the whole file.
 """
 
 import argparse
@@ -15,6 +15,7 @@ import re
 import shutil
 import subprocess
 import urllib.request
+from datetime import datetime
 from pathlib import Path
 
 REPOSITORY = "tn3w/Shelf"
@@ -56,6 +57,11 @@ def published_releases():
             return sorted(releases, key=lambda entry: entry["published_at"], reverse=True)
 
 
+def digest_of(path):
+    with path.open("rb") as file:
+        return "sha256:" + hashlib.file_digest(file, "sha256").hexdigest()
+
+
 def is_split(tag):
     return tag.startswith("catalogue-") and tag >= FIRST_SPLIT
 
@@ -67,6 +73,13 @@ def download(url, target, size):
     if partial.stat().st_size != size:
         raise SystemExit(f"{url}: {partial.stat().st_size} of {size} bytes")
     partial.replace(target)
+
+
+def is_changed(asset, path):
+    """Whether the release replaced a file by another one of the same size."""
+    updated = datetime.fromisoformat(asset.get("updated_at") or "1970-01-01T00:00:00Z")
+    is_older = path.stat().st_mtime < updated.timestamp()
+    return is_older and asset.get("digest") not in (None, digest_of(path))
 
 
 def split(path):
@@ -87,6 +100,11 @@ def mirror(release, directory):
     directory.mkdir(parents=True, exist_ok=True)
     index = directory / "parts.json"
     listed = json.loads(index.read_text()) if index.exists() else {}
+    names = {asset["name"] for asset in release["assets"]}
+    for name in listed.keys() - names:
+        for part in listed.pop(name)["parts"]:
+            (directory / part).unlink(missing_ok=True)
+        index.write_text(json.dumps(listed, indent=2) + "\n")
     large = []
     for asset in release["assets"]:
         name, size = asset["name"], asset["size"]
@@ -97,7 +115,7 @@ def mirror(release, directory):
             continue
         if listed.get(name, {}).get("size") == size:
             continue
-        if not path.exists() or path.stat().st_size != size:
+        if not path.exists() or path.stat().st_size != size or is_changed(asset, path):
             download(asset["browser_download_url"], path, size)
         if size > LIMIT:
             listed[name] = split(path)

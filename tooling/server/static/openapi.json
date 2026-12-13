@@ -1,0 +1,3484 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Shelf Book API",
+    "version": "1",
+    "description": "Free JSON book API behind shlf.bid: millions of works in 30+ languages, authors, series, ISBNs, tags, covers, similar books and recommendations.\n\n**No API key, no sign-up.** Requests need no `Authorization` header; one that is sent is ignored.\n\n## Official clients\n\n| Language | Install | Package |\n| --- | --- | --- |\n| Python | `pip install bookinfo` | [PyPI](https://pypi.org/project/bookinfo/) |\n| JavaScript, TypeScript | `npm install bookinfo-client` | [npm](https://www.npmjs.com/package/bookinfo-client) |\n| Go | `go get github.com/tn3w/bookinfo/packages/go` | [pkg.go.dev](https://pkg.go.dev/github.com/tn3w/bookinfo/packages/go) |\n| Rust | `cargo add bookinfo` | [crates.io](https://crates.io/crates/bookinfo) |\n| Ruby | `gem install bookinfo` | [RubyGems](https://rubygems.org/gems/bookinfo) |\n\n```python\nimport bookinfo\n\nbook = bookinfo.isbn(\"978-0-7475-3269-9\")\nprint(book.title, book.year)\n\nfor book in bookinfo.search(\"dune\", year_to=1970):\n    print(book.title, bookinfo.cover_url(book, width=640))\n```\n\nThey have one call per operation below, typed results and automatic retries. Examples for every language: [shlf.bid/api](https://shlf.bid/api#clients), source: [tn3w/bookinfo](https://github.com/tn3w/bookinfo).\n\n**Wrote a client for another language?** [Open an issue on tn3w/bookinfo](https://github.com/tn3w/bookinfo/issues/new?title=New%20client) with a link to it, so it can be added as an official client and documented here.\n\n## Conventions\n\n**Rate limit:** up to 50 requests every 10 seconds per IP address. Clients that exceed it get HTTP 429 (`rate_limited`); wait and retry, honouring `Retry-After` when present.\n\n**CORS:** `/api/v1/*`, `/openapi.json` and the images send `Access-Control-Allow-Origin: *`, so browser apps can call them directly.\n\n**Caching:** successful answers are public (`max-age=3600, s-maxage=604800`) with an `ETag` that changes with the data; send it as `If-None-Match` to get an empty 304 while nothing changed. Errors and `/api/v1/random` are `no-store`.\n\n**Shape:** fields without a value are left out. Ids are stable: works have one id for all language editions, series the work id of their first volume. Old work ids answer 301 to the current one.\n\n**Links** follow from the ids: a book's page is `https://shlf.bid/b/{id}/{language}`, an author's `https://shlf.bid/a/{id}`, a series' `https://shlf.bid/series/{id}/{language}`. Images add `/{width}.avif` to the page of a book with `cover` or an author with `photo`.\n\n**Lists:** `limit` sets the size of a page and has its own range per endpoint, named in its description and in the error. `more` says whether another page follows and `next` is its `cursor`. Catalogues in the default order and the works of an author can be walked to the end with `cursor`; `page` (1-50), searches and other orders reach the first 2500 books.\n\n**Errors** look like `{\"error\":{\"code\":\"…\",\"message\":\"…\"}}`: `invalid_parameter` 400, `not_found` 404, `rate_limited` 429, `unavailable` 503 (catalogue loading)."
+  },
+  "servers": [
+    {
+      "url": "https://shlf.bid",
+      "description": "Production, behind Cloudflare in every region"
+    }
+  ],
+  "tags": [
+    {
+      "name": "Works",
+      "description": "Books: search, details, batches, similar books and recommendations"
+    },
+    {
+      "name": "Authors",
+      "description": "Authors and their works"
+    },
+    {
+      "name": "Series",
+      "description": "Series in reading order"
+    },
+    {
+      "name": "ISBN",
+      "description": "ISBN lookup, validation and conversion"
+    },
+    {
+      "name": "Catalogue",
+      "description": "Languages, tags and popular works"
+    },
+    {
+      "name": "Covers",
+      "description": "AVIF images"
+    }
+  ],
+  "paths": {
+    "/api/v1/search": {
+      "get": {
+        "operationId": "searchBooks",
+        "tags": [
+          "Works"
+        ],
+        "summary": "Search books",
+        "description": "Ranked search over titles and authors in every catalogue, tolerant of typos; an ISBN finds its book. Filters narrow the matches. Without `q` the most read works that match the filters: with `language` from the whole catalogue, otherwise from the 25,000 most read of each, catalogue by catalogue. Reaches the 2500 best matches.",
+        "parameters": [
+          {
+            "name": "q",
+            "in": "query",
+            "description": "Title, author or ISBN",
+            "schema": {
+              "type": "string"
+            },
+            "example": "dune"
+          },
+          {
+            "$ref": "#/components/parameters/page"
+          },
+          {
+            "$ref": "#/components/parameters/cursor"
+          },
+          {
+            "$ref": "#/components/parameters/limit"
+          },
+          {
+            "$ref": "#/components/parameters/language"
+          },
+          {
+            "$ref": "#/components/parameters/author"
+          },
+          {
+            "$ref": "#/components/parameters/tag"
+          },
+          {
+            "$ref": "#/components/parameters/year_from"
+          },
+          {
+            "$ref": "#/components/parameters/year_to"
+          },
+          {
+            "$ref": "#/components/parameters/cover"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Matching works",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BookPage"
+                },
+                "example": {
+                  "more": true,
+                  "next": "2",
+                  "results": [
+                    {
+                      "id": 893414,
+                      "language": "en",
+                      "title": "Dune",
+                      "authors": [
+                        {
+                          "id": 79034,
+                          "name": "Frank Herbert"
+                        }
+                      ],
+                      "year": 1965,
+                      "cover": true,
+                      "stats": {
+                        "readers": 4764,
+                        "ratings": 488,
+                        "rating": 4.3,
+                        "editions": 184
+                      }
+                    },
+                    {
+                      "id": 893461,
+                      "language": "en",
+                      "title": "Dune Messiah",
+                      "authors": [
+                        {
+                          "id": 79034,
+                          "name": "Frank Herbert"
+                        }
+                      ],
+                      "year": 1969,
+                      "cover": true,
+                      "stats": {
+                        "readers": 936,
+                        "ratings": 151,
+                        "rating": 3.9,
+                        "editions": 114
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "headers": {
+              "ETag": {
+                "$ref": "#/components/headers/ETag"
+              },
+              "Cache-Control": {
+                "$ref": "#/components/headers/Cache-Control"
+              }
+            }
+          },
+          "304": {
+            "$ref": "#/components/responses/unchanged"
+          },
+          "400": {
+            "$ref": "#/components/responses/invalid"
+          },
+          "429": {
+            "$ref": "#/components/responses/limited"
+          },
+          "503": {
+            "$ref": "#/components/responses/unavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/suggest": {
+      "get": {
+        "operationId": "suggest",
+        "tags": [
+          "Works"
+        ],
+        "summary": "Autocomplete",
+        "description": "Up to 2 matching authors and 6 works for a search box. With `language`, only works of that catalogue.",
+        "parameters": [
+          {
+            "name": "q",
+            "in": "query",
+            "description": "Typed text",
+            "schema": {
+              "type": "string"
+            },
+            "example": "harry"
+          },
+          {
+            "$ref": "#/components/parameters/language"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Suggestions",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Suggestions"
+                },
+                "example": {
+                  "suggestions": [
+                    {
+                      "id": 292125,
+                      "kind": "author",
+                      "label": "Harry \"Pombo\" Villegas"
+                    },
+                    {
+                      "id": 666247,
+                      "kind": "author",
+                      "label": "Harry A. Poeze"
+                    }
+                  ]
+                }
+              }
+            },
+            "headers": {
+              "ETag": {
+                "$ref": "#/components/headers/ETag"
+              },
+              "Cache-Control": {
+                "$ref": "#/components/headers/Cache-Control"
+              }
+            }
+          },
+          "304": {
+            "$ref": "#/components/responses/unchanged"
+          },
+          "400": {
+            "$ref": "#/components/responses/invalid"
+          },
+          "429": {
+            "$ref": "#/components/responses/limited"
+          },
+          "503": {
+            "$ref": "#/components/responses/unavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/works": {
+      "get": {
+        "operationId": "getWorks",
+        "tags": [
+          "Works"
+        ],
+        "summary": "Several works at once",
+        "description": "Summaries of up to 50 works in the order asked; old ids follow their move, unknown ids are listed in `missing`.",
+        "parameters": [
+          {
+            "name": "ids",
+            "in": "query",
+            "description": "Comma separated work ids, 1-50",
+            "schema": {
+              "type": "string"
+            },
+            "example": "82563,893414",
+            "required": true
+          },
+          {
+            "$ref": "#/components/parameters/language"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Works",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BookBatch"
+                },
+                "example": {
+                  "missing": [
+                    1
+                  ],
+                  "results": [
+                    {
+                      "authors": [
+                        {
+                          "id": 23919,
+                          "name": "J. K. Rowling"
+                        }
+                      ],
+                      "cover": true,
+                      "id": 82563,
+                      "language": "en",
+                      "stats": {
+                        "editions": 255,
+                        "rating": 4.2,
+                        "ratings": 1101,
+                        "readers": 25408
+                      },
+                      "title": "Harry Potter and the Philosopher's Stone",
+                      "year": 1997
+                    },
+                    {
+                      "authors": [
+                        {
+                          "id": 79034,
+                          "name": "Frank Herbert"
+                        }
+                      ],
+                      "cover": true,
+                      "id": 893414,
+                      "language": "en",
+                      "stats": {
+                        "editions": 184,
+                        "rating": 4.3,
+                        "ratings": 488,
+                        "readers": 4764
+                      },
+                      "title": "Dune",
+                      "year": 1965
+                    }
+                  ]
+                }
+              }
+            },
+            "headers": {
+              "ETag": {
+                "$ref": "#/components/headers/ETag"
+              },
+              "Cache-Control": {
+                "$ref": "#/components/headers/Cache-Control"
+              }
+            }
+          },
+          "304": {
+            "$ref": "#/components/responses/unchanged"
+          },
+          "400": {
+            "$ref": "#/components/responses/invalid"
+          },
+          "429": {
+            "$ref": "#/components/responses/limited"
+          },
+          "503": {
+            "$ref": "#/components/responses/unavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/works/{id}": {
+      "get": {
+        "operationId": "getWork",
+        "tags": [
+          "Works"
+        ],
+        "summary": "Get a work",
+        "description": "One book with every language it has, description, tags, series with previous and next volume, editions, contributors and, when known, details like page count, audience, setting, characters, adaptations and awards. Old ids answer 301. A `language` the book is not available in answers 404.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/id"
+          },
+          {
+            "$ref": "#/components/parameters/language"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Work",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Work"
+                },
+                "example": {
+                  "adaptations": [
+                    {
+                      "medium": "film",
+                      "title": "Harry Potter and the Philosopher's Stone",
+                      "year": 2001
+                    },
+                    {
+                      "medium": "game",
+                      "title": "Harry Potter and the Philosopher's Stone",
+                      "year": 2001
+                    }
+                  ],
+                  "authors": [
+                    {
+                      "id": 23919,
+                      "name": "J. K. Rowling"
+                    }
+                  ],
+                  "awards": [
+                    {
+                      "name": "Nestlé Children's Book Prize",
+                      "result": "won",
+                      "year": 1997
+                    },
+                    {
+                      "name": "The British Book Awards",
+                      "result": "won"
+                    }
+                  ],
+                  "characters": [
+                    "Garrick Ollivander",
+                    "Augusta Longbottom"
+                  ],
+                  "contributors": [
+                    {
+                      "name": "Stephen Fry",
+                      "role": "narrator"
+                    },
+                    {
+                      "name": "Jim Kay",
+                      "role": "illustrator"
+                    }
+                  ],
+                  "cover": true,
+                  "description": {
+                    "language": "en",
+                    "text": "HARRY POTTER has never even heard of Hogwarts when the LETTERS start dropping on the doormat at number four, Privet Drive. Addressed in GREEN INK on …"
+                  },
+                  "descriptions": [
+                    {
+                      "language": "en",
+                      "text": "HARRY POTTER has never even heard of Hogwarts when the LETTERS start dropping on the doormat at number four, Privet Drive. Addressed in GREEN INK on …"
+                    },
+                    {
+                      "language": "lv",
+                      "text": "Harija Potera dzīve uz visiem laikiem izmainās viņa vienpadsmitajā dzimšanas dienā, kad milzis Rubeuss Hagrids nodod viņam vēstuli un pārsteidzošas ziņas: …"
+                    }
+                  ],
+                  "editions": [
+                    {
+                      "cover": 10521270,
+                      "formats": [
+                        "paperback"
+                      ],
+                      "identifier": "bnb:007716505",
+                      "isbn": "9780747542988",
+                      "language": "en",
+                      "publisher": "Bloomsbury.",
+                      "year": 1998
+                    },
+                    {
+                      "formats": [
+                        "hardcover"
+                      ],
+                      "identifier": "bnb:007716549",
+                      "isbn": "9780747545729",
+                      "language": "en",
+                      "publisher": "Bloomsbury Childrens",
+                      "year": 1999
+                    }
+                  ],
+                  "id": 82563,
+                  "identifiers": [
+                    "ol:OL82563W",
+                    "wikidata:Q43361"
+                  ],
+                  "isbns": [
+                    "9780320081064",
+                    "9780320094200"
+                  ],
+                  "language": "en",
+                  "languages": [
+                    {
+                      "language": "en",
+                      "title": "Harry Potter and the Philosopher's Stone"
+                    },
+                    {
+                      "language": "de",
+                      "title": "Harry Potter und der Stein der Weisen"
+                    }
+                  ],
+                  "links": [
+                    {
+                      "label": "Goodreads",
+                      "url": "https://www.goodreads.com/work/best_book/4640799"
+                    },
+                    {
+                      "label": "ISFDB",
+                      "url": "https://www.isfdb.org/cgi-bin/title.cgi?19763"
+                    }
+                  ],
+                  "original_language": "en",
+                  "original_title": "Harry Potter and the Philosopher's Stone",
+                  "records": [
+                    {
+                      "id": "OL82563W",
+                      "source": "ol",
+                      "url": "https://openlibrary.org/works/OL82563W"
+                    },
+                    {
+                      "id": "Q43361",
+                      "source": "wikidata",
+                      "url": "https://www.wikidata.org/wiki/Q43361"
+                    }
+                  ],
+                  "related": [
+                    {
+                      "relation": "sequel",
+                      "title": "Harry Potter and the Chamber of Secrets"
+                    }
+                  ],
+                  "series": {
+                    "id": 82563,
+                    "name": "Harry Potter",
+                    "next": 82537,
+                    "position": 1
+                  },
+                  "settings": [
+                    "Privet Drive",
+                    "United Kingdom"
+                  ],
+                  "stats": {
+                    "editions": 255,
+                    "rating": 4.2,
+                    "ratings": 1101,
+                    "readers": 25408
+                  },
+                  "tags": [
+                    {
+                      "label": "Fiction",
+                      "slug": "fiction"
+                    },
+                    {
+                      "label": "Fantasy",
+                      "slug": "fantasy"
+                    }
+                  ],
+                  "title": "Harry Potter and the Philosopher's Stone",
+                  "titles": [
+                    {
+                      "language": "en",
+                      "text": "Harry Potter and the Philosopher's Stone"
+                    },
+                    {
+                      "language": "de",
+                      "text": "Harry Potter und der Stein der Weisen"
+                    }
+                  ],
+                  "translators": [
+                    "Jean-François Ménard",
+                    "Игорь Оранский"
+                  ],
+                  "year": 1997
+                }
+              }
+            },
+            "headers": {
+              "ETag": {
+                "$ref": "#/components/headers/ETag"
+              },
+              "Cache-Control": {
+                "$ref": "#/components/headers/Cache-Control"
+              }
+            }
+          },
+          "301": {
+            "$ref": "#/components/responses/moved"
+          },
+          "304": {
+            "$ref": "#/components/responses/unchanged"
+          },
+          "400": {
+            "$ref": "#/components/responses/invalid"
+          },
+          "404": {
+            "$ref": "#/components/responses/missing"
+          },
+          "429": {
+            "$ref": "#/components/responses/limited"
+          },
+          "503": {
+            "$ref": "#/components/responses/unavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/similar/{id}": {
+      "get": {
+        "operationId": "getSimilarBooks",
+        "tags": [
+          "Works"
+        ],
+        "summary": "Similar works",
+        "description": "Most read books of the work's language ranked by weighted tag similarity and popularity; one per author, never the work's own author.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/id"
+          },
+          {
+            "$ref": "#/components/parameters/language"
+          },
+          {
+            "$ref": "#/components/parameters/similar_limit"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Works",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BookList"
+                },
+                "example": {
+                  "results": [
+                    {
+                      "authors": [
+                        {
+                          "id": 2623461,
+                          "name": "Arthur C. Clarke"
+                        }
+                      ],
+                      "cover": true,
+                      "id": 17417,
+                      "language": "en",
+                      "stats": {
+                        "editions": 73,
+                        "rating": 4.15,
+                        "ratings": 106,
+                        "readers": 556
+                      },
+                      "title": "Rendezvous with Rama",
+                      "year": 1953
+                    },
+                    {
+                      "authors": [
+                        {
+                          "id": 382686,
+                          "name": "Walter M. Miller"
+                        },
+                        {
+                          "id": 10818155,
+                          "name": "Волтер Майкл Міллер-молодший"
+                        }
+                      ],
+                      "cover": true,
+                      "id": 2626638,
+                      "language": "en",
+                      "stats": {
+                        "editions": 86,
+                        "rating": 3.9,
+                        "ratings": 84,
+                        "readers": 523
+                      },
+                      "title": "A Canticle for Leibowitz",
+                      "year": 1959
+                    }
+                  ]
+                }
+              }
+            },
+            "headers": {
+              "ETag": {
+                "$ref": "#/components/headers/ETag"
+              },
+              "Cache-Control": {
+                "$ref": "#/components/headers/Cache-Control"
+              }
+            }
+          },
+          "301": {
+            "$ref": "#/components/responses/moved"
+          },
+          "304": {
+            "$ref": "#/components/responses/unchanged"
+          },
+          "400": {
+            "$ref": "#/components/responses/invalid"
+          },
+          "404": {
+            "$ref": "#/components/responses/missing"
+          },
+          "429": {
+            "$ref": "#/components/responses/limited"
+          },
+          "503": {
+            "$ref": "#/components/responses/unavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/recommend": {
+      "get": {
+        "operationId": "recommendBooks",
+        "tags": [
+          "Works"
+        ],
+        "summary": "Recommendations from several books",
+        "description": "Merges the similar books of up to 10 seed works by reciprocal rank, so books close to several seeds lead; seeds themselves are left out, one book per author.",
+        "parameters": [
+          {
+            "name": "ids",
+            "in": "query",
+            "description": "Comma separated seed work ids, 1-10",
+            "schema": {
+              "type": "string"
+            },
+            "example": "82563,893414",
+            "required": true
+          },
+          {
+            "$ref": "#/components/parameters/language"
+          },
+          {
+            "$ref": "#/components/parameters/similar_limit"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Works",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BookList"
+                },
+                "example": {
+                  "results": [
+                    {
+                      "authors": [
+                        {
+                          "id": 31574,
+                          "name": "C. S. Lewis"
+                        }
+                      ],
+                      "cover": true,
+                      "id": 71042,
+                      "language": "en",
+                      "stats": {
+                        "editions": 196,
+                        "rating": 4.05,
+                        "ratings": 115,
+                        "readers": 1083
+                      },
+                      "title": "The Magician's Nephew",
+                      "year": 1955
+                    },
+                    {
+                      "authors": [
+                        {
+                          "id": 2623461,
+                          "name": "Arthur C. Clarke"
+                        }
+                      ],
+                      "cover": true,
+                      "id": 17417,
+                      "language": "en",
+                      "stats": {
+                        "editions": 73,
+                        "rating": 4.15,
+                        "ratings": 106,
+                        "readers": 556
+                      },
+                      "title": "Rendezvous with Rama",
+                      "year": 1953
+                    }
+                  ]
+                }
+              }
+            },
+            "headers": {
+              "ETag": {
+                "$ref": "#/components/headers/ETag"
+              },
+              "Cache-Control": {
+                "$ref": "#/components/headers/Cache-Control"
+              }
+            }
+          },
+          "304": {
+            "$ref": "#/components/responses/unchanged"
+          },
+          "400": {
+            "$ref": "#/components/responses/invalid"
+          },
+          "429": {
+            "$ref": "#/components/responses/limited"
+          },
+          "503": {
+            "$ref": "#/components/responses/unavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/random": {
+      "get": {
+        "operationId": "getRandomBook",
+        "tags": [
+          "Works"
+        ],
+        "summary": "A random popular book",
+        "description": "One work drawn from the most read of a catalogue (a random catalogue without `language`), matching the filters. Not cached.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/language"
+          },
+          {
+            "$ref": "#/components/parameters/author"
+          },
+          {
+            "$ref": "#/components/parameters/tag"
+          },
+          {
+            "$ref": "#/components/parameters/year_from"
+          },
+          {
+            "$ref": "#/components/parameters/year_to"
+          },
+          {
+            "$ref": "#/components/parameters/cover"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Work",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Book"
+                },
+                "example": {
+                  "authors": [
+                    {
+                      "id": 79034,
+                      "name": "Frank Herbert"
+                    }
+                  ],
+                  "cover": true,
+                  "id": 893414,
+                  "language": "en",
+                  "stats": {
+                    "editions": 184,
+                    "rating": 4.3,
+                    "ratings": 488,
+                    "readers": 4764
+                  },
+                  "title": "Dune",
+                  "year": 1965
+                }
+              }
+            },
+            "headers": {
+              "Cache-Control": {
+                "description": "Random answers are never kept",
+                "schema": {
+                  "type": "string"
+                },
+                "example": "no-store"
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/invalid"
+          },
+          "404": {
+            "description": "`not_found`: nothing matched the filters"
+          },
+          "429": {
+            "$ref": "#/components/responses/limited"
+          },
+          "503": {
+            "$ref": "#/components/responses/unavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/authors": {
+      "get": {
+        "operationId": "searchAuthors",
+        "tags": [
+          "Authors"
+        ],
+        "summary": "Search authors",
+        "description": "Authors whose names start with every word of `q`, best known first.",
+        "parameters": [
+          {
+            "name": "q",
+            "in": "query",
+            "description": "Author name",
+            "schema": {
+              "type": "string"
+            },
+            "example": "herbert"
+          },
+          {
+            "$ref": "#/components/parameters/name_limit"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Authors",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthorHits"
+                },
+                "example": {
+                  "results": [
+                    {
+                      "born": 1892,
+                      "id": 16794430,
+                      "name": "J. R. R. Tolkien",
+                      "photo": true,
+                      "works": 175
+                    },
+                    {
+                      "born": 1924,
+                      "id": 2623360,
+                      "name": "Christopher Tolkien",
+                      "photo": true,
+                      "works": 28
+                    }
+                  ]
+                }
+              }
+            },
+            "headers": {
+              "ETag": {
+                "$ref": "#/components/headers/ETag"
+              },
+              "Cache-Control": {
+                "$ref": "#/components/headers/Cache-Control"
+              }
+            }
+          },
+          "304": {
+            "$ref": "#/components/responses/unchanged"
+          },
+          "400": {
+            "$ref": "#/components/responses/invalid"
+          },
+          "429": {
+            "$ref": "#/components/responses/limited"
+          },
+          "503": {
+            "$ref": "#/components/responses/unavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/authors/{id}": {
+      "get": {
+        "operationId": "getAuthor",
+        "tags": [
+          "Authors"
+        ],
+        "summary": "Get an author",
+        "description": "Name (in `language` where that catalogue has it), dates, other names, bio, authority ids, photo and number of works. A bio written in another language is machine translated into `language` (default `en`) where a translation exists, with `translated` true. Alias numbers join one author. Facts from Shelf's own research fill gaps: pseudonyms join `names` marked `(pseudonym)`, a bio in the requested language, `bios` in other languages, and `birth_date`, `birthplace`, `death_date`, `deathplace`, `nationality`, `occupations`, `education`, `influences`, `movements`, `awards` and `links` when known.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/author_id"
+          },
+          {
+            "$ref": "#/components/parameters/language"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Author",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Author"
+                },
+                "example": {
+                  "awards": [
+                    {
+                      "name": "Science Fiction Hall of Fame",
+                      "result": "won",
+                      "year": 2018
+                    },
+                    {
+                      "name": "Golden Duck Awards",
+                      "result": "won",
+                      "year": 2000
+                    }
+                  ],
+                  "bio": "Joanne \"Jo\" Murray, OBE (née Rowling), better known under the pen name J. K. Rowling, is a British author best known as the creator of the Harry Potter …",
+                  "bios": [
+                    {
+                      "language": "de",
+                      "text": "britische Schriftstellerin, Autorin der Harry-Potter-Romane"
+                    },
+                    {
+                      "language": "en",
+                      "text": "English author (born 1965)"
+                    }
+                  ],
+                  "birth_date": "1965-07-31",
+                  "birthplace": "Yate",
+                  "born": 1965,
+                  "education": [
+                    "University of Exeter",
+                    "Wyedean School"
+                  ],
+                  "id": 23919,
+                  "identifiers": [
+                    "gnd:1063072883",
+                    "gnd:106339631X"
+                  ],
+                  "influences": [
+                    "Jane Austen",
+                    "Geoffrey Chaucer"
+                  ],
+                  "links": [
+                    {
+                      "label": "Goodreads",
+                      "url": "https://www.goodreads.com/author/show/1077326"
+                    },
+                    {
+                      "label": "ISFDB",
+                      "url": "https://www.isfdb.org/cgi-bin/ea.cgi?215601"
+                    }
+                  ],
+                  "movements": [
+                    "trans-exclusionary radical feminism"
+                  ],
+                  "name": "J. K. Rowling",
+                  "names": [
+                    "Joanne Rowling",
+                    "Joanne K. Rowling"
+                  ],
+                  "nationality": [
+                    "United Kingdom"
+                  ],
+                  "occupations": [
+                    "children's",
+                    "young adult writer"
+                  ],
+                  "photo": true,
+                  "records": [
+                    {
+                      "id": "1063072883",
+                      "source": "gnd",
+                      "url": "https://d-nb.info/gnd/1063072883"
+                    },
+                    {
+                      "id": "106339631X",
+                      "source": "gnd",
+                      "url": "https://d-nb.info/gnd/106339631X"
+                    }
+                  ],
+                  "work_count": 161,
+                  "writing_languages": [
+                    "en"
+                  ]
+                }
+              }
+            },
+            "headers": {
+              "ETag": {
+                "$ref": "#/components/headers/ETag"
+              },
+              "Cache-Control": {
+                "$ref": "#/components/headers/Cache-Control"
+              }
+            }
+          },
+          "304": {
+            "$ref": "#/components/responses/unchanged"
+          },
+          "400": {
+            "$ref": "#/components/responses/invalid"
+          },
+          "404": {
+            "$ref": "#/components/responses/missing"
+          },
+          "429": {
+            "$ref": "#/components/responses/limited"
+          },
+          "503": {
+            "$ref": "#/components/responses/unavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/authors/{id}/works": {
+      "get": {
+        "operationId": "getAuthorWorks",
+        "tags": [
+          "Authors"
+        ],
+        "summary": "An author's works",
+        "description": "Work summaries of an author, those with an edition in `language` first. `total` counts all that match the filters, and `cursor` walks to the last one.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/author_id"
+          },
+          {
+            "$ref": "#/components/parameters/language"
+          },
+          {
+            "$ref": "#/components/parameters/sort"
+          },
+          {
+            "$ref": "#/components/parameters/page"
+          },
+          {
+            "$ref": "#/components/parameters/cursor"
+          },
+          {
+            "$ref": "#/components/parameters/limit"
+          },
+          {
+            "$ref": "#/components/parameters/author"
+          },
+          {
+            "$ref": "#/components/parameters/tag"
+          },
+          {
+            "$ref": "#/components/parameters/year_from"
+          },
+          {
+            "$ref": "#/components/parameters/year_to"
+          },
+          {
+            "$ref": "#/components/parameters/cover"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Works",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CountedBookPage"
+                },
+                "example": {
+                  "more": true,
+                  "next": "2",
+                  "results": [
+                    {
+                      "id": 82563,
+                      "language": "en",
+                      "title": "Harry Potter and the Philosopher's Stone",
+                      "authors": [
+                        {
+                          "id": 23919,
+                          "name": "J. K. Rowling"
+                        }
+                      ],
+                      "year": 1997,
+                      "cover": true,
+                      "stats": {
+                        "readers": 25408,
+                        "ratings": 1101,
+                        "rating": 4.2,
+                        "editions": 255
+                      }
+                    },
+                    {
+                      "id": 82537,
+                      "language": "en",
+                      "title": "Harry Potter and the Chamber of Secrets",
+                      "authors": [
+                        {
+                          "id": 23919,
+                          "name": "J. K. Rowling"
+                        }
+                      ],
+                      "year": 1998,
+                      "cover": true,
+                      "stats": {
+                        "readers": 7717,
+                        "ratings": 549,
+                        "rating": 4.2,
+                        "editions": 255
+                      }
+                    }
+                  ],
+                  "total": 161
+                }
+              }
+            },
+            "headers": {
+              "ETag": {
+                "$ref": "#/components/headers/ETag"
+              },
+              "Cache-Control": {
+                "$ref": "#/components/headers/Cache-Control"
+              }
+            }
+          },
+          "304": {
+            "$ref": "#/components/responses/unchanged"
+          },
+          "400": {
+            "$ref": "#/components/responses/invalid"
+          },
+          "404": {
+            "$ref": "#/components/responses/missing"
+          },
+          "429": {
+            "$ref": "#/components/responses/limited"
+          },
+          "503": {
+            "$ref": "#/components/responses/unavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/series": {
+      "get": {
+        "operationId": "searchSeries",
+        "tags": [
+          "Series"
+        ],
+        "summary": "Search series",
+        "description": "Series of the books matching `q`. With `language`, named and counted in that catalogue.",
+        "parameters": [
+          {
+            "name": "q",
+            "in": "query",
+            "description": "Series or book title",
+            "schema": {
+              "type": "string"
+            },
+            "example": "harry potter"
+          },
+          {
+            "$ref": "#/components/parameters/name_limit"
+          },
+          {
+            "$ref": "#/components/parameters/language"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Series",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SeriesHits"
+                },
+                "example": {
+                  "results": [
+                    {
+                      "id": 82563,
+                      "language": "en",
+                      "name": "Harry Potter",
+                      "volumes": 8
+                    },
+                    {
+                      "id": 8104587,
+                      "language": "en",
+                      "name": "Pedagogy and popular culture",
+                      "volumes": 2
+                    }
+                  ]
+                }
+              }
+            },
+            "headers": {
+              "ETag": {
+                "$ref": "#/components/headers/ETag"
+              },
+              "Cache-Control": {
+                "$ref": "#/components/headers/Cache-Control"
+              }
+            }
+          },
+          "304": {
+            "$ref": "#/components/responses/unchanged"
+          },
+          "400": {
+            "$ref": "#/components/responses/invalid"
+          },
+          "429": {
+            "$ref": "#/components/responses/limited"
+          },
+          "503": {
+            "$ref": "#/components/responses/unavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/series/{id}": {
+      "get": {
+        "operationId": "getSeries",
+        "tags": [
+          "Series"
+        ],
+        "summary": "Get a series",
+        "description": "Volumes in reading order with their summaries, gaps filled from other catalogues. The id is the work id of the first volume (any volume's id works too).",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/id"
+          },
+          {
+            "$ref": "#/components/parameters/language"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Series",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Series"
+                },
+                "example": {
+                  "id": 82563,
+                  "language": "en",
+                  "name": "Harry Potter",
+                  "works": [
+                    {
+                      "authors": [
+                        {
+                          "id": 23919,
+                          "name": "J. K. Rowling"
+                        }
+                      ],
+                      "cover": true,
+                      "id": 82563,
+                      "language": "en",
+                      "position": 1,
+                      "stats": {
+                        "editions": 255,
+                        "rating": 4.2,
+                        "ratings": 1101,
+                        "readers": 25408
+                      },
+                      "title": "Harry Potter and the Philosopher's Stone",
+                      "year": 1997
+                    },
+                    {
+                      "authors": [
+                        {
+                          "id": 23919,
+                          "name": "J. K. Rowling"
+                        }
+                      ],
+                      "cover": true,
+                      "id": 82537,
+                      "language": "en",
+                      "position": 2,
+                      "stats": {
+                        "editions": 255,
+                        "rating": 4.2,
+                        "ratings": 549,
+                        "readers": 7717
+                      },
+                      "title": "Harry Potter and the Chamber of Secrets",
+                      "year": 1998
+                    }
+                  ]
+                }
+              }
+            },
+            "headers": {
+              "ETag": {
+                "$ref": "#/components/headers/ETag"
+              },
+              "Cache-Control": {
+                "$ref": "#/components/headers/Cache-Control"
+              }
+            }
+          },
+          "301": {
+            "$ref": "#/components/responses/moved"
+          },
+          "304": {
+            "$ref": "#/components/responses/unchanged"
+          },
+          "400": {
+            "$ref": "#/components/responses/invalid"
+          },
+          "404": {
+            "$ref": "#/components/responses/missing"
+          },
+          "429": {
+            "$ref": "#/components/responses/limited"
+          },
+          "503": {
+            "$ref": "#/components/responses/unavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/isbn": {
+      "get": {
+        "operationId": "getIsbns",
+        "tags": [
+          "ISBN"
+        ],
+        "summary": "Look up several ISBNs",
+        "description": "Up to 50 ISBN-10 or ISBN-13 (hyphens and spaces allowed).",
+        "parameters": [
+          {
+            "name": "isbns",
+            "in": "query",
+            "description": "Comma separated ISBNs, 1-50",
+            "schema": {
+              "type": "string"
+            },
+            "example": "9780747532699,9780441172719",
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Found, missing and invalid ISBNs",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IsbnBatch"
+                },
+                "example": {
+                  "invalid": [
+                    "abc"
+                  ],
+                  "missing": [
+                    "9780306406157"
+                  ],
+                  "results": [
+                    {
+                      "book": {
+                        "authors": [
+                          {
+                            "id": 23919,
+                            "name": "J. K. Rowling"
+                          }
+                        ],
+                        "cover": true,
+                        "id": 82563,
+                        "language": "en",
+                        "stats": {
+                          "editions": 255,
+                          "rating": 4.2,
+                          "ratings": 1101,
+                          "readers": 25408
+                        },
+                        "title": "Harry Potter and the Philosopher's Stone",
+                        "year": 1997
+                      },
+                      "isbn": "9780747532699"
+                    }
+                  ]
+                }
+              }
+            },
+            "headers": {
+              "ETag": {
+                "$ref": "#/components/headers/ETag"
+              },
+              "Cache-Control": {
+                "$ref": "#/components/headers/Cache-Control"
+              }
+            }
+          },
+          "304": {
+            "$ref": "#/components/responses/unchanged"
+          },
+          "400": {
+            "$ref": "#/components/responses/invalid"
+          },
+          "429": {
+            "$ref": "#/components/responses/limited"
+          },
+          "503": {
+            "$ref": "#/components/responses/unavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/isbn/{isbn}": {
+      "get": {
+        "operationId": "getIsbn",
+        "tags": [
+          "ISBN"
+        ],
+        "summary": "Look up an ISBN",
+        "description": "The work an ISBN-10 or ISBN-13 belongs to.",
+        "parameters": [
+          {
+            "name": "isbn",
+            "in": "path",
+            "required": true,
+            "description": "ISBN-10 or ISBN-13, hyphens allowed",
+            "schema": {
+              "type": "string"
+            },
+            "example": "9780747532699"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Work",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IsbnMatch"
+                },
+                "example": {
+                  "book": {
+                    "authors": [
+                      {
+                        "id": 23919,
+                        "name": "J. K. Rowling"
+                      }
+                    ],
+                    "cover": true,
+                    "id": 82563,
+                    "language": "en",
+                    "stats": {
+                      "editions": 255,
+                      "rating": 4.2,
+                      "ratings": 1101,
+                      "readers": 25408
+                    },
+                    "title": "Harry Potter and the Philosopher's Stone",
+                    "year": 1997
+                  },
+                  "isbn": "9780747532699"
+                }
+              }
+            },
+            "headers": {
+              "ETag": {
+                "$ref": "#/components/headers/ETag"
+              },
+              "Cache-Control": {
+                "$ref": "#/components/headers/Cache-Control"
+              }
+            }
+          },
+          "304": {
+            "$ref": "#/components/responses/unchanged"
+          },
+          "400": {
+            "$ref": "#/components/responses/invalid"
+          },
+          "404": {
+            "$ref": "#/components/responses/missing"
+          },
+          "429": {
+            "$ref": "#/components/responses/limited"
+          },
+          "503": {
+            "$ref": "#/components/responses/unavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/isbn/{isbn}/check": {
+      "get": {
+        "operationId": "checkIsbn",
+        "tags": [
+          "ISBN"
+        ],
+        "summary": "Validate and convert an ISBN",
+        "description": "Checks the check digit and gives both forms; `isbn10` only exists for 978 ISBNs. Works for any ISBN, in the catalogue or not.",
+        "parameters": [
+          {
+            "name": "isbn",
+            "in": "path",
+            "required": true,
+            "description": "ISBN-10 or ISBN-13, hyphens allowed",
+            "schema": {
+              "type": "string"
+            },
+            "example": "0-306-40615-2"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Check",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IsbnCheck"
+                },
+                "example": {
+                  "isbn10": "0306406152",
+                  "isbn13": "9780306406157",
+                  "valid": true
+                }
+              }
+            },
+            "headers": {
+              "ETag": {
+                "$ref": "#/components/headers/ETag"
+              },
+              "Cache-Control": {
+                "$ref": "#/components/headers/Cache-Control"
+              }
+            }
+          },
+          "304": {
+            "$ref": "#/components/responses/unchanged"
+          },
+          "429": {
+            "$ref": "#/components/responses/limited"
+          },
+          "503": {
+            "$ref": "#/components/responses/unavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/languages": {
+      "get": {
+        "operationId": "getLanguages",
+        "tags": [
+          "Catalogue"
+        ],
+        "summary": "List catalogues",
+        "description": "Every catalogue language, largest first.",
+        "responses": {
+          "200": {
+            "description": "Languages",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Languages"
+                },
+                "example": {
+                  "languages": [
+                    {
+                      "code": "fr",
+                      "name": "French",
+                      "works": 776760
+                    },
+                    {
+                      "code": "en",
+                      "name": "English",
+                      "works": 716814
+                    }
+                  ]
+                }
+              }
+            },
+            "headers": {
+              "ETag": {
+                "$ref": "#/components/headers/ETag"
+              },
+              "Cache-Control": {
+                "$ref": "#/components/headers/Cache-Control"
+              }
+            }
+          },
+          "304": {
+            "$ref": "#/components/responses/unchanged"
+          },
+          "429": {
+            "$ref": "#/components/responses/limited"
+          },
+          "503": {
+            "$ref": "#/components/responses/unavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/tags": {
+      "get": {
+        "operationId": "getTags",
+        "tags": [
+          "Catalogue"
+        ],
+        "summary": "List tags",
+        "description": "Every tag (genre, topic, audience, form, accolade) of a catalogue with its localized label and how many works carry it, most used first. Use the slug as `tag` filter.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/language",
+            "description": "Catalogue code, default en"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Tags",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Tags"
+                },
+                "example": {
+                  "tags": [
+                    {
+                      "category": "form",
+                      "label": "Nonfiction",
+                      "slug": "nonfiction",
+                      "works": 323244
+                    },
+                    {
+                      "category": "form",
+                      "label": "Fiction",
+                      "slug": "fiction",
+                      "works": 298492
+                    }
+                  ]
+                }
+              }
+            },
+            "headers": {
+              "ETag": {
+                "$ref": "#/components/headers/ETag"
+              },
+              "Cache-Control": {
+                "$ref": "#/components/headers/Cache-Control"
+              }
+            }
+          },
+          "304": {
+            "$ref": "#/components/responses/unchanged"
+          },
+          "400": {
+            "$ref": "#/components/responses/invalid"
+          },
+          "404": {
+            "$ref": "#/components/responses/missing"
+          },
+          "429": {
+            "$ref": "#/components/responses/limited"
+          },
+          "503": {
+            "$ref": "#/components/responses/unavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/catalogue/{language}": {
+      "get": {
+        "operationId": "getCatalogue",
+        "tags": [
+          "Catalogue"
+        ],
+        "summary": "Popular works in a language",
+        "description": "Every work of a catalogue, most read first. Filters narrow the whole catalogue (e.g. fantasy: `tag=fantasy`) and `total` counts all matches. Walk the list with `cursor`. Another `sort` orders the 2500 most read matches.",
+        "parameters": [
+          {
+            "name": "language",
+            "in": "path",
+            "required": true,
+            "description": "Catalogue code",
+            "schema": {
+              "type": "string"
+            },
+            "example": "de"
+          },
+          {
+            "$ref": "#/components/parameters/sort"
+          },
+          {
+            "$ref": "#/components/parameters/page"
+          },
+          {
+            "$ref": "#/components/parameters/cursor"
+          },
+          {
+            "$ref": "#/components/parameters/limit"
+          },
+          {
+            "$ref": "#/components/parameters/author"
+          },
+          {
+            "$ref": "#/components/parameters/tag"
+          },
+          {
+            "$ref": "#/components/parameters/year_from"
+          },
+          {
+            "$ref": "#/components/parameters/year_to"
+          },
+          {
+            "$ref": "#/components/parameters/cover"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Works",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CountedBookPage"
+                },
+                "example": {
+                  "more": true,
+                  "next": "2",
+                  "results": [
+                    {
+                      "id": 82563,
+                      "language": "de",
+                      "title": "Harry Potter und der Stein der Weisen",
+                      "authors": [
+                        {
+                          "id": 23919,
+                          "name": "Joanne K. Rowling"
+                        }
+                      ],
+                      "year": 1997,
+                      "cover": true,
+                      "stats": {
+                        "readers": 25408,
+                        "ratings": 1101,
+                        "rating": 4.2,
+                        "editions": 255
+                      }
+                    },
+                    {
+                      "id": 1168007,
+                      "language": "de",
+                      "title": "Farm der Tiere",
+                      "authors": [
+                        {
+                          "id": 118077,
+                          "name": "George Orwell"
+                        }
+                      ],
+                      "year": 1945,
+                      "cover": true,
+                      "stats": {
+                        "readers": 5820,
+                        "ratings": 630,
+                        "rating": 4.2,
+                        "editions": 255
+                      }
+                    }
+                  ],
+                  "total": 20571
+                }
+              }
+            },
+            "headers": {
+              "ETag": {
+                "$ref": "#/components/headers/ETag"
+              },
+              "Cache-Control": {
+                "$ref": "#/components/headers/Cache-Control"
+              }
+            }
+          },
+          "304": {
+            "$ref": "#/components/responses/unchanged"
+          },
+          "400": {
+            "$ref": "#/components/responses/invalid"
+          },
+          "404": {
+            "$ref": "#/components/responses/missing"
+          },
+          "429": {
+            "$ref": "#/components/responses/limited"
+          },
+          "503": {
+            "$ref": "#/components/responses/unavailable"
+          }
+        }
+      }
+    },
+    "/b/{id}/{language}/{width}.avif": {
+      "get": {
+        "operationId": "getCover",
+        "tags": [
+          "Covers"
+        ],
+        "summary": "Book cover, 2:3",
+        "description": "Immutable, cached for a year.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/id"
+          },
+          {
+            "name": "language",
+            "in": "path",
+            "required": true,
+            "description": "Catalogue code",
+            "schema": {
+              "type": "string"
+            },
+            "example": "en"
+          },
+          {
+            "name": "width",
+            "in": "path",
+            "required": true,
+            "description": "Width in pixels",
+            "schema": {
+              "enum": [
+                160,
+                320,
+                640
+              ]
+            },
+            "example": 320
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "AVIF image",
+            "headers": {
+              "Cache-Control": {
+                "description": "Images never change",
+                "schema": {
+                  "type": "string"
+                },
+                "example": "public, max-age=31536000, immutable"
+              }
+            }
+          },
+          "404": {
+            "description": "No cover"
+          }
+        }
+      }
+    },
+    "/a/{id}/{width}.avif": {
+      "get": {
+        "operationId": "getPhoto",
+        "tags": [
+          "Covers"
+        ],
+        "summary": "Author photo, square",
+        "description": "Immutable, cached for a year.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/id"
+          },
+          {
+            "name": "width",
+            "in": "path",
+            "required": true,
+            "description": "Width in pixels",
+            "schema": {
+              "enum": [
+                96,
+                192
+              ]
+            },
+            "example": 192
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "AVIF image",
+            "headers": {
+              "Cache-Control": {
+                "description": "Images never change",
+                "schema": {
+                  "type": "string"
+                },
+                "example": "public, max-age=31536000, immutable"
+              }
+            }
+          },
+          "404": {
+            "description": "No photo"
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "parameters": {
+      "id": {
+        "name": "id",
+        "in": "path",
+        "required": true,
+        "schema": {
+          "type": "integer"
+        },
+        "example": 82563,
+        "description": "Work id. Ids of merged works still answer, with a 301 to the current one"
+      },
+      "page": {
+        "name": "page",
+        "in": "query",
+        "description": "1-50, and at most 2500 books deep: `page` * `limit`. Use `cursor` to go further",
+        "schema": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 50,
+          "default": 1
+        }
+      },
+      "limit": {
+        "name": "limit",
+        "in": "query",
+        "description": "Books per page, 1-250",
+        "schema": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 250,
+          "default": 20
+        }
+      },
+      "similar_limit": {
+        "name": "limit",
+        "in": "query",
+        "description": "Number of books, 1-50",
+        "schema": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 50,
+          "default": 12
+        }
+      },
+      "name_limit": {
+        "name": "limit",
+        "in": "query",
+        "description": "Number of results, 1-20",
+        "schema": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 20,
+          "default": 5
+        }
+      },
+      "language": {
+        "name": "language",
+        "in": "query",
+        "description": "Catalogue code like en or de: only works of that catalogue, shown in it",
+        "schema": {
+          "type": "string"
+        },
+        "example": "en"
+      },
+      "author": {
+        "name": "author",
+        "in": "query",
+        "description": "Only works by this author id",
+        "schema": {
+          "type": "integer"
+        },
+        "example": 23919
+      },
+      "tag": {
+        "name": "tag",
+        "in": "query",
+        "description": "Only works with this tag slug (see /api/v1/tags)",
+        "schema": {
+          "type": "string"
+        },
+        "example": "fantasy"
+      },
+      "year_from": {
+        "name": "year_from",
+        "in": "query",
+        "description": "Only works first published in or after this year",
+        "schema": {
+          "type": "integer"
+        },
+        "example": 1990
+      },
+      "year_to": {
+        "name": "year_to",
+        "in": "query",
+        "description": "Only works first published in or before this year",
+        "schema": {
+          "type": "integer"
+        },
+        "example": 1999
+      },
+      "cover": {
+        "name": "cover",
+        "in": "query",
+        "description": "true: only works with a cover, false: only without",
+        "schema": {
+          "type": "boolean"
+        }
+      },
+      "sort": {
+        "name": "sort",
+        "in": "query",
+        "description": "Order of the books",
+        "schema": {
+          "type": "string",
+          "enum": [
+            "popular",
+            "year",
+            "newest",
+            "title",
+            "rating"
+          ],
+          "default": "popular"
+        }
+      },
+      "cursor": {
+        "name": "cursor",
+        "in": "query",
+        "description": "`next` of the previous answer, instead of `page`. Catalogues in the default order and works of an author can be walked to the end with it",
+        "schema": {
+          "type": "string"
+        },
+        "example": "20"
+      },
+      "author_id": {
+        "name": "id",
+        "in": "path",
+        "required": true,
+        "description": "Author id, as in `authors` of a book",
+        "schema": {
+          "type": "integer"
+        },
+        "example": 23919
+      }
+    },
+    "responses": {
+      "invalid": {
+        "description": "`invalid_parameter`: the message names the parameter and what it accepts",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            },
+            "examples": {
+              "limit": {
+                "value": {
+                  "error": {
+                    "code": "invalid_parameter",
+                    "message": "limit must be 1-250"
+                  }
+                }
+              },
+              "small limit": {
+                "value": {
+                  "error": {
+                    "code": "invalid_parameter",
+                    "message": "limit must be 1-50"
+                  }
+                }
+              },
+              "names limit": {
+                "value": {
+                  "error": {
+                    "code": "invalid_parameter",
+                    "message": "limit must be 1-20"
+                  }
+                }
+              },
+              "page": {
+                "value": {
+                  "error": {
+                    "code": "invalid_parameter",
+                    "message": "page must be 1-50"
+                  }
+                }
+              },
+              "language": {
+                "value": {
+                  "error": {
+                    "code": "invalid_parameter",
+                    "message": "language must be a catalogue code like en or de"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "missing": {
+        "description": "`not_found`",
+        "content": {
+          "application/json": {
+            "example": {
+              "error": {
+                "code": "not_found",
+                "message": "Work not found"
+              }
+            },
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "limited": {
+        "description": "`rate_limited`: too many requests from this IP",
+        "content": {
+          "application/json": {
+            "example": {
+              "error": {
+                "code": "rate_limited",
+                "message": "Too many requests"
+              }
+            },
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        },
+        "headers": {
+          "Retry-After": {
+            "$ref": "#/components/headers/Retry-After"
+          }
+        }
+      },
+      "unavailable": {
+        "description": "`unavailable`: the catalogue is loading, retry shortly",
+        "content": {
+          "application/json": {
+            "example": {
+              "error": {
+                "code": "unavailable",
+                "message": "Catalogue is loading"
+              }
+            },
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "unchanged": {
+        "description": "The answer still has the version sent as `If-None-Match`. No content",
+        "headers": {
+          "ETag": {
+            "$ref": "#/components/headers/ETag"
+          },
+          "Cache-Control": {
+            "$ref": "#/components/headers/Cache-Control"
+          }
+        }
+      },
+      "moved": {
+        "description": "The id was merged into another one",
+        "headers": {
+          "Location": {
+            "$ref": "#/components/headers/Location"
+          },
+          "Cache-Control": {
+            "$ref": "#/components/headers/Cache-Control"
+          }
+        }
+      }
+    },
+    "schemas": {
+      "AuthorRef": {
+        "type": "object",
+        "required": [
+          "id",
+          "name"
+        ],
+        "properties": {
+          "id": {
+            "type": "integer",
+            "description": "Author id, for `/api/v1/authors/{id}`"
+          },
+          "name": {
+            "type": "string",
+            "description": "Name as credited on this edition"
+          }
+        },
+        "description": "An author credited for a book"
+      },
+      "Stats": {
+        "type": "object",
+        "description": "Reading numbers from Open Library; left out for books nobody has shelved",
+        "required": [
+          "readers",
+          "ratings",
+          "editions"
+        ],
+        "properties": {
+          "readers": {
+            "type": "integer",
+            "description": "People who shelved the book"
+          },
+          "ratings": {
+            "type": "integer",
+            "description": "Number of ratings"
+          },
+          "rating": {
+            "type": "number",
+            "description": "Average of 5, left out without ratings"
+          },
+          "editions": {
+            "type": "integer",
+            "description": "Known editions"
+          }
+        }
+      },
+      "Book": {
+        "type": "object",
+        "description": "A book in one language. Its page is `https://shlf.bid/b/{id}/{language}`",
+        "required": [
+          "id",
+          "language",
+          "title",
+          "authors"
+        ],
+        "properties": {
+          "id": {
+            "type": "integer",
+            "description": "Stable work id, shared by every language edition"
+          },
+          "language": {
+            "type": "string",
+            "description": "Catalogue code like `en`"
+          },
+          "title": {
+            "type": "string",
+            "description": "Title in this language"
+          },
+          "subtitle": {
+            "type": "string",
+            "description": "Subtitle, if the edition has one"
+          },
+          "authors": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AuthorRef"
+            },
+            "description": "In the order of the title page"
+          },
+          "year": {
+            "type": "integer",
+            "description": "Year first published"
+          },
+          "cover": {
+            "type": "boolean",
+            "description": "`true` when there is a cover: `https://shlf.bid/b/{id}/{language}/{160,320,640}.avif`"
+          },
+          "stats": {
+            "$ref": "#/components/schemas/Stats",
+            "description": "How widely the book is read"
+          }
+        }
+      },
+      "Text": {
+        "type": "object",
+        "required": [
+          "language",
+          "text"
+        ],
+        "properties": {
+          "language": {
+            "type": "string",
+            "description": "Catalogue code like `en`"
+          },
+          "text": {
+            "type": "string",
+            "description": "The text itself, without markup"
+          }
+        },
+        "description": "A text with its language"
+      },
+      "Tag": {
+        "type": "object",
+        "required": [
+          "slug",
+          "label"
+        ],
+        "properties": {
+          "slug": {
+            "type": "string",
+            "description": "Value of the `tag` filter"
+          },
+          "label": {
+            "type": "string",
+            "description": "Name in the language of the catalogue"
+          }
+        },
+        "description": "A genre, topic, form or audience"
+      },
+      "Contributor": {
+        "type": "object",
+        "required": [
+          "role",
+          "name"
+        ],
+        "properties": {
+          "role": {
+            "type": "string",
+            "description": "Like `illustrator`, `editor` or `narrator`"
+          },
+          "name": {
+            "type": "string",
+            "description": "Name as credited"
+          }
+        },
+        "description": "Someone besides the authors and translators"
+      },
+      "Link": {
+        "type": "object",
+        "required": [
+          "label",
+          "url"
+        ],
+        "properties": {
+          "label": {
+            "type": "string",
+            "description": "Name of the site"
+          },
+          "url": {
+            "type": "string",
+            "format": "uri",
+            "description": "Address of the page"
+          }
+        },
+        "description": "A page about the book or author elsewhere"
+      },
+      "Award": {
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "Name of the award, with its category"
+          },
+          "result": {
+            "type": "string",
+            "description": "`won` or `nominated`"
+          },
+          "year": {
+            "type": "integer",
+            "description": "Year it was given"
+          }
+        },
+        "description": "An award with its outcome"
+      },
+      "Adaptation": {
+        "type": "object",
+        "required": [
+          "title"
+        ],
+        "properties": {
+          "title": {
+            "type": "string",
+            "description": "Title of the adaptation"
+          },
+          "medium": {
+            "type": "string",
+            "description": "Like `film` or `television series`"
+          },
+          "year": {
+            "type": "integer",
+            "description": "Year of release"
+          }
+        },
+        "description": "A film, series, game or play based on the book"
+      },
+      "RelatedWork": {
+        "type": "object",
+        "required": [
+          "title"
+        ],
+        "properties": {
+          "title": {
+            "type": "string",
+            "description": "Title of the other book"
+          },
+          "relation": {
+            "type": "string",
+            "description": "Like `prequel` or `sequel`"
+          }
+        },
+        "description": "Another book connected to this one"
+      },
+      "SeriesPlace": {
+        "type": "object",
+        "description": "Place of the book in its series",
+        "required": [
+          "id",
+          "name",
+          "position"
+        ],
+        "properties": {
+          "id": {
+            "type": "integer",
+            "description": "Series id"
+          },
+          "name": {
+            "type": "string",
+            "description": "Name of the series in this language"
+          },
+          "position": {
+            "type": "integer",
+            "description": "Number of the volume, 0 if it has none"
+          },
+          "previous": {
+            "type": "integer",
+            "description": "Work id of the volume before"
+          },
+          "next": {
+            "type": "integer",
+            "description": "Work id of the volume after"
+          }
+        }
+      },
+      "Edition": {
+        "type": "object",
+        "required": [
+          "formats"
+        ],
+        "properties": {
+          "isbn": {
+            "type": "string",
+            "description": "ISBN-13"
+          },
+          "year": {
+            "type": "integer",
+            "description": "Year published"
+          },
+          "publisher": {
+            "type": "string",
+            "description": "Publisher as printed"
+          },
+          "formats": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "hardcover",
+                "paperback",
+                "ebook",
+                "audiobook",
+                "comic",
+                "mass market"
+              ]
+            },
+            "description": "Empty if unknown"
+          },
+          "language": {
+            "type": "string",
+            "description": "Catalogue code like `en`"
+          },
+          "price": {
+            "type": "string",
+            "description": "List price as printed, like `GBP 10.99`. Use `list_price`",
+            "deprecated": true
+          },
+          "cover": {
+            "type": "integer",
+            "description": "Open Library cover id: `https://covers.openlibrary.org/b/id/{cover}-L.jpg`"
+          },
+          "identifier": {
+            "type": "string",
+            "description": "Library record of the edition, like `libris:123`"
+          },
+          "list_price": {
+            "$ref": "#/components/schemas/Amount",
+            "description": "List price, if it has a currency"
+          }
+        },
+        "description": "One printing, file or recording of the book"
+      },
+      "Price": {
+        "type": "object",
+        "required": [
+          "amount",
+          "currency",
+          "date"
+        ],
+        "properties": {
+          "amount": {
+            "type": "string",
+            "description": "Decimal number"
+          },
+          "currency": {
+            "type": "string",
+            "description": "ISO 4217 code"
+          },
+          "date": {
+            "type": "string",
+            "description": "Day it was seen",
+            "format": "date"
+          }
+        },
+        "description": "A price seen in a store"
+      },
+      "Offer": {
+        "type": "object",
+        "required": [
+          "store",
+          "url"
+        ],
+        "properties": {
+          "store": {
+            "type": "string",
+            "description": "Name of the store"
+          },
+          "url": {
+            "type": "string",
+            "format": "uri",
+            "description": "Product page"
+          },
+          "price": {
+            "$ref": "#/components/schemas/Price",
+            "description": "Its last known price"
+          }
+        },
+        "description": "A bookstore that sells the book"
+      },
+      "LanguageTitle": {
+        "type": "object",
+        "required": [
+          "language",
+          "title"
+        ],
+        "properties": {
+          "language": {
+            "type": "string",
+            "description": "Catalogue code like `en`"
+          },
+          "title": {
+            "type": "string",
+            "description": "Title in that language"
+          }
+        },
+        "description": "An edition of the book in another catalogue"
+      },
+      "Work": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/Book"
+          },
+          {
+            "type": "object",
+            "description": "Everything known about a book. Empty fields are left out",
+            "required": [
+              "languages"
+            ],
+            "properties": {
+              "languages": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/LanguageTitle"
+                },
+                "description": "Catalogues that hold the book"
+              },
+              "description": {
+                "$ref": "#/components/schemas/Text",
+                "description": "Description in the language of the book"
+              },
+              "translated": {
+                "type": "boolean",
+                "description": "`true` when the description is a machine translation"
+              },
+              "descriptions": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/Text"
+                },
+                "description": "Descriptions in other languages"
+              },
+              "titles": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/Text"
+                },
+                "description": "Titles in other languages"
+              },
+              "original_title": {
+                "type": "string",
+                "description": "Title in the original language"
+              },
+              "original_language": {
+                "type": "string",
+                "description": "Two-letter code"
+              },
+              "first_published": {
+                "type": "integer",
+                "description": "Only when it differs from `year`"
+              },
+              "tags": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/Tag"
+                },
+                "description": "Genres, topics and audience"
+              },
+              "series": {
+                "$ref": "#/components/schemas/SeriesPlace",
+                "description": "Its series, with the volumes around it"
+              },
+              "translators": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "Names of the translators"
+              },
+              "contributors": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/Contributor"
+                },
+                "description": "Illustrators, editors, narrators and others"
+              },
+              "identifiers": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "Like `ol:OL82563W` or `wikidata:Q43361`. Use `records`",
+                "deprecated": true
+              },
+              "isbns": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "Main ISBN-13s"
+              },
+              "editions": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/Edition"
+                },
+                "description": "Known editions, at most 300"
+              },
+              "form": {
+                "type": "string",
+                "description": "Like `novel`"
+              },
+              "audience": {
+                "type": "string",
+                "description": "Like `adult` or `young-adult`"
+              },
+              "pages": {
+                "type": "integer",
+                "description": "Usual number of pages"
+              },
+              "words": {
+                "type": "integer",
+                "description": "Number of words"
+              },
+              "narration": {
+                "type": "string",
+                "description": "Like `first person`"
+              },
+              "pace": {
+                "type": "string",
+                "description": "Like `fast`"
+              },
+              "settings": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "Places the story is set in"
+              },
+              "periods": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "Times the story is set in"
+              },
+              "characters": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "Names of the main characters"
+              },
+              "content_notes": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "Slugs like `violence`"
+              },
+              "adaptations": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/Adaptation"
+                },
+                "description": "Films, series, games and plays"
+              },
+              "related": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/RelatedWork"
+                },
+                "description": "Prequels, sequels and other connected books"
+              },
+              "awards": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/Award"
+                },
+                "description": "Awards and nominations"
+              },
+              "links": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/Link"
+                },
+                "description": "Pages about the book elsewhere"
+              },
+              "buy": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/Offer"
+                },
+                "description": "Bookstores with a recent price"
+              },
+              "records": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/Record"
+                },
+                "description": "Records in libraries and databases"
+              }
+            }
+          }
+        ],
+        "description": "A book with everything known about it"
+      },
+      "BookPage": {
+        "type": "object",
+        "required": [
+          "more",
+          "results"
+        ],
+        "properties": {
+          "more": {
+            "type": "boolean",
+            "description": "Another page follows"
+          },
+          "results": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Book"
+            },
+            "description": "The books of this page"
+          },
+          "next": {
+            "type": "string",
+            "description": "`cursor` of the next page, left out on the last one"
+          }
+        },
+        "description": "One page of a list of books"
+      },
+      "CountedBookPage": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/BookPage"
+          },
+          {
+            "type": "object",
+            "required": [
+              "total"
+            ],
+            "properties": {
+              "total": {
+                "type": "integer",
+                "description": "Books on all pages of this list"
+              }
+            }
+          }
+        ],
+        "description": "One page of a list whose length is known"
+      },
+      "BookList": {
+        "type": "object",
+        "required": [
+          "results"
+        ],
+        "properties": {
+          "results": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Book"
+            },
+            "description": "The books"
+          }
+        },
+        "description": "Books, best first"
+      },
+      "BookBatch": {
+        "type": "object",
+        "required": [
+          "results",
+          "missing"
+        ],
+        "properties": {
+          "results": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Book"
+            },
+            "description": "Found books, in the order asked"
+          },
+          "missing": {
+            "type": "array",
+            "items": {
+              "type": "integer"
+            },
+            "description": "Unknown ids"
+          }
+        },
+        "description": "The books asked for"
+      },
+      "Suggestion": {
+        "type": "object",
+        "required": [
+          "kind",
+          "id",
+          "label"
+        ],
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "author",
+              "work"
+            ],
+            "description": "What `id` and `label` belong to"
+          },
+          "id": {
+            "type": "integer",
+            "description": "Author or work id"
+          },
+          "label": {
+            "type": "string",
+            "description": "Name or title"
+          },
+          "language": {
+            "type": "string",
+            "description": "Only of works"
+          },
+          "author": {
+            "type": "string",
+            "description": "First author, only of works"
+          },
+          "year": {
+            "type": "integer",
+            "description": "Only of works"
+          }
+        },
+        "description": "An author or a work that may be meant"
+      },
+      "Suggestions": {
+        "type": "object",
+        "required": [
+          "suggestions"
+        ],
+        "properties": {
+          "suggestions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Suggestion"
+            },
+            "description": "Authors first, then works"
+          }
+        },
+        "description": "Completions for a search box"
+      },
+      "IsbnMatch": {
+        "type": "object",
+        "required": [
+          "isbn",
+          "book"
+        ],
+        "properties": {
+          "isbn": {
+            "type": "string",
+            "description": "ISBN-13"
+          },
+          "book": {
+            "$ref": "#/components/schemas/Book",
+            "description": "The book it belongs to"
+          }
+        },
+        "description": "An ISBN and its book"
+      },
+      "IsbnBatch": {
+        "type": "object",
+        "required": [
+          "results",
+          "missing",
+          "invalid"
+        ],
+        "properties": {
+          "results": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/IsbnMatch"
+            },
+            "description": "Found books, in the order asked"
+          },
+          "missing": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Valid ISBNs without a book"
+          },
+          "invalid": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Texts that are not ISBNs"
+          }
+        },
+        "description": "The books behind several ISBNs"
+      },
+      "IsbnCheck": {
+        "type": "object",
+        "required": [
+          "valid"
+        ],
+        "properties": {
+          "valid": {
+            "type": "boolean",
+            "description": "Whether length and check digit are right"
+          },
+          "isbn13": {
+            "type": "string",
+            "description": "Form with 13 digits"
+          },
+          "isbn10": {
+            "type": "string",
+            "description": "Left out for 979 ISBNs, which have none"
+          }
+        },
+        "description": "An ISBN in both forms"
+      },
+      "SeriesHit": {
+        "type": "object",
+        "description": "Its page is `https://shlf.bid/series/{id}/{language}`",
+        "required": [
+          "id",
+          "name",
+          "language",
+          "volumes"
+        ],
+        "properties": {
+          "id": {
+            "type": "integer",
+            "description": "Series id: the work id of its first volume"
+          },
+          "name": {
+            "type": "string",
+            "description": "Name of the series"
+          },
+          "language": {
+            "type": "string",
+            "description": "Catalogue code like `en`"
+          },
+          "volumes": {
+            "type": "integer",
+            "description": "Number of volumes"
+          }
+        }
+      },
+      "SeriesHits": {
+        "type": "object",
+        "required": [
+          "results"
+        ],
+        "properties": {
+          "results": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SeriesHit"
+            },
+            "description": "Best match first"
+          }
+        },
+        "description": "Found series"
+      },
+      "Volume": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/Book"
+          },
+          {
+            "type": "object",
+            "required": [
+              "position"
+            ],
+            "properties": {
+              "position": {
+                "type": "integer",
+                "description": "Number of the volume"
+              }
+            }
+          }
+        ],
+        "description": "A book of a series with its place"
+      },
+      "Series": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "language",
+          "works"
+        ],
+        "properties": {
+          "id": {
+            "type": "integer",
+            "description": "Work id of the first volume"
+          },
+          "name": {
+            "type": "string",
+            "description": "Name of the series"
+          },
+          "language": {
+            "type": "string",
+            "description": "Catalogue code like `en`"
+          },
+          "works": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Volume"
+            },
+            "description": "In reading order"
+          }
+        },
+        "description": "A series with all its volumes"
+      },
+      "AuthorHit": {
+        "type": "object",
+        "description": "Their page is `https://shlf.bid/a/{id}`",
+        "required": [
+          "id",
+          "name",
+          "works"
+        ],
+        "properties": {
+          "id": {
+            "type": "integer",
+            "description": "Author id"
+          },
+          "name": {
+            "type": "string",
+            "description": "Best known name"
+          },
+          "born": {
+            "type": "integer",
+            "description": "Year of birth"
+          },
+          "works": {
+            "type": "integer",
+            "description": "Number of works"
+          },
+          "photo": {
+            "type": "boolean",
+            "description": "`true` when there is a photo: `https://shlf.bid/a/{id}/{96,192}.avif`"
+          }
+        }
+      },
+      "AuthorHits": {
+        "type": "object",
+        "required": [
+          "results"
+        ],
+        "properties": {
+          "results": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AuthorHit"
+            },
+            "description": "Best match first"
+          }
+        },
+        "description": "Found authors"
+      },
+      "Author": {
+        "type": "object",
+        "description": "Everything known about an author. Empty fields are left out",
+        "required": [
+          "id",
+          "name",
+          "work_count"
+        ],
+        "properties": {
+          "id": {
+            "type": "integer",
+            "description": "Author id. Merged ids are resolved"
+          },
+          "name": {
+            "type": "string",
+            "description": "Name in the wanted language"
+          },
+          "work_count": {
+            "type": "integer",
+            "description": "Number of works in all catalogues"
+          },
+          "names": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Other names and pseudonyms"
+          },
+          "legal_name": {
+            "type": "string",
+            "description": "Name in official documents"
+          },
+          "born": {
+            "type": "integer",
+            "description": "Year"
+          },
+          "died": {
+            "type": "integer",
+            "description": "Year"
+          },
+          "birth_date": {
+            "type": "string",
+            "description": "Full date where known"
+          },
+          "death_date": {
+            "type": "string",
+            "description": "Full date where known"
+          },
+          "birthplace": {
+            "type": "string",
+            "description": "Place of birth"
+          },
+          "deathplace": {
+            "type": "string",
+            "description": "Place of death"
+          },
+          "bio": {
+            "type": "string",
+            "description": "Short biography"
+          },
+          "translated": {
+            "type": "boolean",
+            "description": "`true` when the bio is a machine translation"
+          },
+          "bios": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Text"
+            },
+            "description": "Bios in other languages"
+          },
+          "photo": {
+            "type": "boolean",
+            "description": "`true` when there is a photo: `https://shlf.bid/a/{id}/{96,192}.avif`"
+          },
+          "identifiers": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Like `viaf:116796842`. Use `records`",
+            "deprecated": true
+          },
+          "nationality": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Countries"
+          },
+          "occupations": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "In lower case, like `novelist`"
+          },
+          "education": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Schools and universities"
+          },
+          "writing_languages": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Two-letter codes"
+          },
+          "influences": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Names of authors who influenced them"
+          },
+          "movements": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Literary movements"
+          },
+          "awards": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Award"
+            },
+            "description": "Awards for the person and their books"
+          },
+          "links": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Link"
+            },
+            "description": "Pages about the author elsewhere"
+          },
+          "records": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Record"
+            },
+            "description": "Records in libraries and databases"
+          }
+        }
+      },
+      "CatalogueTag": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/Tag"
+          },
+          {
+            "type": "object",
+            "required": [
+              "category",
+              "works"
+            ],
+            "properties": {
+              "category": {
+                "type": "string",
+                "description": "Like `genre`, `topic`, `form` or `audience`"
+              },
+              "works": {
+                "type": "integer",
+                "description": "Number of works"
+              }
+            }
+          }
+        ],
+        "description": "A tag with its use in a catalogue"
+      },
+      "Tags": {
+        "type": "object",
+        "required": [
+          "tags"
+        ],
+        "properties": {
+          "tags": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CatalogueTag"
+            },
+            "description": "Most used first"
+          }
+        },
+        "description": "All tags of a catalogue"
+      },
+      "Language": {
+        "type": "object",
+        "required": [
+          "code",
+          "name",
+          "works"
+        ],
+        "properties": {
+          "code": {
+            "type": "string",
+            "description": "Catalogue code like `en`"
+          },
+          "name": {
+            "type": "string",
+            "description": "English name of the language"
+          },
+          "works": {
+            "type": "integer",
+            "description": "Number of works"
+          }
+        },
+        "description": "A catalogue"
+      },
+      "Languages": {
+        "type": "object",
+        "required": [
+          "languages"
+        ],
+        "properties": {
+          "languages": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Language"
+            },
+            "description": "Largest first"
+          }
+        },
+        "description": "All catalogues"
+      },
+      "Error": {
+        "type": "object",
+        "required": [
+          "error"
+        ],
+        "properties": {
+          "error": {
+            "type": "object",
+            "required": [
+              "code",
+              "message"
+            ],
+            "properties": {
+              "code": {
+                "type": "string",
+                "enum": [
+                  "invalid_parameter",
+                  "not_found",
+                  "rate_limited",
+                  "unavailable"
+                ],
+                "description": "For programs"
+              },
+              "message": {
+                "type": "string",
+                "description": "For people, in English"
+              }
+            },
+            "description": "The reason for programs and for people"
+          }
+        },
+        "description": "What went wrong"
+      },
+      "Amount": {
+        "type": "object",
+        "description": "An amount of money",
+        "required": [
+          "amount",
+          "currency"
+        ],
+        "properties": {
+          "amount": {
+            "type": "string",
+            "description": "Decimal number"
+          },
+          "currency": {
+            "type": "string",
+            "description": "ISO 4217 code"
+          }
+        }
+      },
+      "Record": {
+        "type": "object",
+        "description": "A record of the book or author in a library or database",
+        "required": [
+          "source",
+          "id"
+        ],
+        "properties": {
+          "source": {
+            "type": "string",
+            "description": "Like `ol` (Open Library), `wikidata`, `viaf`, `gnd` or `isni`"
+          },
+          "id": {
+            "type": "string",
+            "description": "Id of the record there"
+          },
+          "url": {
+            "type": "string",
+            "format": "uri",
+            "description": "Page of the record, if it has one"
+          }
+        }
+      }
+    },
+    "headers": {
+      "ETag": {
+        "description": "Version of the answer, for `If-None-Match`",
+        "schema": {
+          "type": "string"
+        },
+        "example": "W/\"18f0b736f7c3c909\""
+      },
+      "Cache-Control": {
+        "description": "How long browsers and Cloudflare keep the answer",
+        "schema": {
+          "type": "string"
+        },
+        "example": "public, max-age=3600, s-maxage=604800, stale-while-revalidate=604800, stale-if-error=2592000"
+      },
+      "Location": {
+        "description": "Address under the current id, with the same parameters",
+        "schema": {
+          "type": "string",
+          "format": "uri-reference"
+        },
+        "example": "/api/v1/works/82563"
+      },
+      "Retry-After": {
+        "description": "Seconds to wait",
+        "schema": {
+          "type": "integer"
+        }
+      }
+    }
+  },
+  "externalDocs": {
+    "description": "Overview, examples and client libraries",
+    "url": "https://shlf.bid/api"
+  }
+}
