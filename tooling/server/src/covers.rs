@@ -52,6 +52,8 @@ const MIN_FREE_SHARE: u64 = 10;
 const MAX_WAITING_SIZES: usize = 128;
 const MAX_REDIRECTS: usize = 5;
 const DOWNLOAD_BYTES: std::ops::RangeInclusive<usize> = 1000..=8 << 20;
+/// Uploads can be photos of good cameras.
+const MAX_DECODED_UPLOAD: u64 = 200 << 20;
 const HEADER_BYTES: usize = 1800;
 const MIN_SIDE: u32 = 60;
 const MIN_CONTRAST: f32 = 6.0;
@@ -436,15 +438,20 @@ async fn fetch(
 }
 
 fn decode(bytes: &[u8]) -> Option<DynamicImage> {
+    let has_size = DOWNLOAD_BYTES.contains(&bytes.len());
+    has_size.then(|| decode_within(bytes, MAX_DECODED_BYTES)).flatten()
+}
+
+fn decode_within(bytes: &[u8], memory: u64) -> Option<DynamicImage> {
     let header = &bytes[..bytes.len().min(HEADER_BYTES)];
     let is_placeholder = [bytes, header]
         .iter()
         .any(|part| PLACEHOLDERS.contains(&hex(&Sha256::digest(part)).as_str()));
-    if is_placeholder || !DOWNLOAD_BYTES.contains(&bytes.len()) {
+    if is_placeholder {
         return None;
     }
     let mut limits = Limits::default();
-    limits.max_alloc = Some(MAX_DECODED_BYTES);
+    limits.max_alloc = Some(memory);
     let mut reader = ImageReader::new(Cursor::new(bytes)).with_guessed_format().ok()?;
     reader.limits(limits);
 
@@ -517,7 +524,8 @@ const PHOTO_WIDTHS: [u32; 3] = [96, 192, 384];
 
 /// An uploaded image as a small JPEG without anything else that was in the file.
 pub fn cleaned(bytes: &[u8]) -> Option<Vec<u8>> {
-    let image = scaled(&decode(bytes)?, Shape::Book, KEPT_WIDTH).to_rgb8();
+    let image = decode_within(bytes, MAX_DECODED_UPLOAD)?;
+    let image = scaled(&image, Shape::Book, KEPT_WIDTH).to_rgb8();
     let mut jpeg = Cursor::new(Vec::new());
     let encoder = JpegEncoder::new_with_quality(&mut jpeg, 88);
     image.write_with_encoder(encoder).ok()?;
@@ -613,6 +621,8 @@ mod tests {
         let kept = image::load_from_memory(&jpeg).unwrap();
         assert_eq!((kept.width(), kept.height()), (1280, 1920));
         assert!(cleaned(b"GIF89a<script>alert(1)</script>").is_none());
+        let photo = png(&gradient(4000, 6000));
+        assert!(decode(&photo).is_none() && cleaned(&photo).is_some());
 
         let directory =
             std::env::temp_dir().join(format!("uploads-{}", std::process::id()));

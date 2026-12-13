@@ -53,13 +53,13 @@ const READERS: usize = 4;
 const MAX_READ: usize = 3;
 const MAX_BODY: usize = 60 << 10;
 const MAX_NOTE: usize = 500;
-const MAX_WAITING: usize = 1000;
-const MAX_WAITING_PER_EDITOR: usize = 20;
+const MAX_WAITING: usize = 5000;
+const MAX_WAITING_PER_EDITOR: usize = 250;
 const RECENT: usize = 50;
-const MAX_IMAGE: usize = 8 << 20;
+const MAX_IMAGE: usize = 20 << 20;
 /// Uploads nobody accepted are deleted after this time.
 const KEPT_UPLOADS: Duration = Duration::from_secs(60 * 86_400);
-const MAX_UPLOADS: usize = 2000;
+const MAX_UPLOADS: usize = 10_000;
 const FOREVER: &str = "public, max-age=31536000, immutable";
 const TOR_EXITS: &str = "https://check.torproject.org/torbulkexitlist";
 const TOR_REFRESH: Duration = Duration::from_secs(1800);

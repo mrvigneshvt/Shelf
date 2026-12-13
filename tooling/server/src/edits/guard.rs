@@ -13,14 +13,14 @@ const TOKEN_SECONDS: u64 = 900;
 const EXITS_SECONDS: u64 = DAY;
 /// About two million hashes: a second or two in a browser.
 const BITS: u32 = if cfg!(test) { 4 } else { 21 };
-const MAX_BITS: u32 = 26;
+const MAX_BITS: u32 = 24;
 /// The puzzle doubles after every this many batches of a network today.
-const BATCHES_PER_BIT: u32 = 5;
-const READS_PER_NETWORK: u32 = 30;
-const READS_PER_HOUR: u32 = 300;
-const BATCHES_PER_NETWORK: u32 = 20;
-const BATCHES_PER_HOUR: u32 = 200;
-const IMAGES_PER_NETWORK: u32 = 30;
+const BATCHES_PER_BIT: u32 = 50;
+const READS_PER_NETWORK: u32 = 300;
+const READS_PER_HOUR: u32 = 1000;
+const BATCHES_PER_NETWORK: u32 = 250;
+const BATCHES_PER_HOUR: u32 = 1000;
+const IMAGES_PER_NETWORK: u32 = 500;
 /// Cloudflare's mark for Tor, and for visitors it cannot place.
 const REFUSED_COUNTRIES: [&str; 2] = ["T1", "XX"];
 
