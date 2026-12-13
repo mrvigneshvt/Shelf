@@ -476,9 +476,15 @@ through `packages/rust/src/offline/books.rs` of
 
 ```sh
 base=https://dl.shlf.bid/catalogue-2026-12-12
-curl -O $base/books.json
-jq -r '.parts[]' books.json | xargs -P 8 -I{} curl -sO $base/{}
+curl "$base/books.json?$(date +%s)" -o books.json
+version=$(jq -r .sha256 books.json)
+jq -r '.parts[]' books.json | xargs -P 8 -I{} curl -s "$base/{}?$version" -o {}
+cat $(jq -r '.parts[]' books.json) | sha256sum
 ```
+
+A release can be built again under the same name. The part after `?` keeps caches from
+answering with files of the build before. The Rust crate
+[bookinfo](https://github.com/tn3w/bookinfo/tree/main/packages/rust#offline) does all this.
 
 **Parts.** The file comes as `books.bin.000`, `books.bin.001`, … of 25 MiB, the most
 Cloudflare Pages takes. `books.json` is written and uploaded last: `format` (3), `release`,
