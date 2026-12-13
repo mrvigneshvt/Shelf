@@ -1,0 +1,5 @@
+{% extends "base.html" %}
+{% block title %}{{ title }} – Shelf{% endblock %}
+{% block head %}<link rel=canonical href="https://shlf.bid/n/{{ id }}"><script type=application/ld+json>{{ data|safe }}</script>{% endblock %}
+{% block body %}<main data-page="/n/{{ id }}"><div class=head>{% if !cover.is_empty() %}<img src={{ cover }} width=160 height=240 alt="Cover of {{ title }}">{% endif %}<div><h1>{{ title }}</h1><p>by {% for author in authors %}{% if !loop.first %}, {% endif %}{% if author.link.is_empty() %}{{ author.text }}{% else %}<a href={{ author.link }}>{{ author.text }}</a>{% endif %}{% endfor %}</p><p class=muted>{{ overview }}</p><p class=muted>Added by a reader.</p><p><a class="button edit" href="/edit#page=/n/{{ id }}" rel=nofollow>Edit this book</a></p></div></div>
+{% if !description.is_empty() %}<p>{{ description }}</p>{% endif %}{% include "details.html" %}</main>{% endblock %}

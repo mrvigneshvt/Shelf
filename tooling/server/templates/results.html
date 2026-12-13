@@ -3,5 +3,5 @@
 {% block head %}<meta name=robots content=noindex>{% endblock %}
 {% block query %}{{ query }}{% endblock %}
 {% block body %}<main>{% for author in authors %}<div class="row person">{% if !author.photo.is_empty() %}<img src={{ author.photo }} loading=lazy alt>{% else %}<i></i>{% endif %}<div><a href=/a/{{ author.number }}>{{ author.name }}</a><br><small>{{ author.detail }}</small></div></div>{% endfor %}
-<ul>{% include "rows.html" %}</ul>{% if rows.is_empty() %}<p>No results.</p>{% endif %}
+<ul>{% include "rows.html" %}</ul>{% if rows.is_empty() %}<p>No results.</p>{% endif %}<p class=muted>Is a book missing? <a href="/edit#new={{ encoded }}" rel=nofollow>Add it</a></p>
 {% include "pager.html" %}</main>{% endblock %}

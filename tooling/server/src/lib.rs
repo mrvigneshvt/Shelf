@@ -8,7 +8,7 @@ mod sitemap;
 #[cfg(test)]
 mod tests;
 
-pub use edits::undo_command as undo_edits;
+pub use edits::undo as undo_edits;
 pub use requests::write_requests;
 pub use sitemap::write_sitemap;
 
@@ -29,6 +29,7 @@ use bookinfo::offline::{
     translations::{self, Translations},
 };
 use covers::Covers;
+use edits::Changes;
 use shelf::Shelf;
 use std::{
     fs,
@@ -97,6 +98,7 @@ pub fn router(directories: Directories) -> Router {
         .route("/b/{*path}", get(pages::book_or_cover))
         .route("/a/{*path}", get(pages::author_or_photo))
         .route("/series/{*path}", get(pages::series))
+        .route("/n/{id}", get(pages::new_book))
         .route("/l/{*path}", get(pages::language))
         .route("/isbn/{isbn}", get(pages::isbn))
         .route("/random", get(pages::random))
@@ -292,6 +294,7 @@ impl Loader {
             facts = logged(&file, with_edits(&file, &added));
             self.facts = modified;
         }
+        let (facts, changes) = facts.unzip();
         let directory = directories.data.join("translations");
         let listing = translations::listing(&directory);
         let mut translations = None;
@@ -311,6 +314,8 @@ impl Loader {
         };
         let facts = facts.map(Arc::new).or(loaded.as_ref().map(|old| old.facts.clone()));
         let translations = translations.map(Arc::new);
+        let changes = changes.map(Arc::new);
+        let changes = changes.or(loaded.as_ref().map(|old| old.changes.clone()));
         let translations = translations.or(loaded.map(|old| old.translations.clone()));
         let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
         let library = Library {
@@ -319,19 +324,21 @@ impl Loader {
             translations: translations.unwrap_or_default(),
         };
         let version = now.as_nanos() as u64;
-        site.shelf.store(Some(Arc::new(Shelf { library, version })));
+        site.shelf.store(Some(Arc::new(Shelf {
+            library,
+            changes: changes.unwrap_or_default(),
+            version,
+        })));
         eprintln!("serving {}", self.catalogue.display());
     }
 }
 
-/// What the crawler found, then what visitors added.
-fn with_edits(file: &path::Path, added: &path::Path) -> io::Result<Facts> {
-    let mut facts = match file.exists() {
-        true => Facts::read(file)?,
-        false => Facts::default(),
-    };
-    facts.extend(edits::facts(added).as_slice())?;
-    Ok(facts)
+/// What visitors changed, and the facts of the crawler with it.
+fn with_edits(file: &path::Path, added: &path::Path) -> io::Result<(Facts, Changes)> {
+    let changes = Changes::read(added);
+    let mut facts = Facts::default();
+    facts.extend(changes.facts(file)?.as_slice())?;
+    Ok((facts, changes))
 }
 
 fn logged<T>(path: &path::Path, loaded: io::Result<T>) -> Option<T> {

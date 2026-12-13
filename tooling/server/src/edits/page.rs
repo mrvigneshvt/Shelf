@@ -193,12 +193,16 @@ fn holds(text: &str, value: &str) -> bool {
     }
 }
 
+/// Accents of their own and the vowel signs of Indic scripts.
+pub fn is_mark(character: char) -> bool {
+    matches!(character, '\u{300}'..='\u{36f}' | '\u{900}'..='\u{dff}')
+}
+
 /// Words in lower case without punctuation. Marks of Indic scripts are part of words.
 pub fn normalized(text: &str) -> String {
     let mut words = String::with_capacity(text.len());
     for character in text.chars().filter(|character| !"'’ʼ`".contains(*character)) {
-        let is_mark = matches!(character, '\u{300}'..='\u{36f}' | '\u{900}'..='\u{dff}');
-        if character.is_alphanumeric() || is_mark {
+        if character.is_alphanumeric() || is_mark(character) {
             words.extend(character.to_lowercase());
         } else if !words.ends_with(' ') {
             words.push(' ');

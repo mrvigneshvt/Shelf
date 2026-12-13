@@ -240,7 +240,7 @@ async fn work(
     let id = number("work id", &id)?;
     match other_address(&shelf, "works", id, query) {
         Some(moved) => Ok(moved),
-        None => body(shelf.work(id, given.options(MAX_LIMIT)?)?),
+        None => body(shelf.edited_work(shelf.work(id, given.options(MAX_LIMIT)?)?)),
     }
 }
 
@@ -279,7 +279,8 @@ async fn author(
     Path(id): Path<String>,
     Query(given): Given,
 ) -> Answer {
-    body(shelf.author(number("author id", &id)?, given.options(MAX_LIMIT)?)?)
+    let author = shelf.author(number("author id", &id)?, given.options(MAX_LIMIT)?)?;
+    body(shelf.edited_author(author))
 }
 
 async fn author_works(

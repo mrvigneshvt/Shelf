@@ -12,15 +12,15 @@ const HOUR: u64 = 3600;
 const TOKEN_SECONDS: u64 = 900;
 const EXITS_SECONDS: u64 = DAY;
 /// About two million hashes: a second or two in a browser.
-const BITS: u32 = 21;
+const BITS: u32 = if cfg!(test) { 4 } else { 21 };
 const MAX_BITS: u32 = 26;
-/// The puzzle doubles after every this many pages a network had read today.
-const READS_PER_BIT: u32 = 5;
+/// The puzzle doubles after every this many batches of a network today.
+const BATCHES_PER_BIT: u32 = 5;
 const READS_PER_NETWORK: u32 = 30;
 const READS_PER_HOUR: u32 = 300;
-const FACTS_PER_NETWORK: u32 = 100;
-const FACTS_PER_TARGET: u32 = 20;
-const FACTS_PER_HOUR: u32 = 500;
+const BATCHES_PER_NETWORK: u32 = 20;
+const BATCHES_PER_HOUR: u32 = 200;
+const IMAGES_PER_NETWORK: u32 = 30;
 /// Cloudflare's mark for Tor, and for visitors it cannot place.
 const REFUSED_COUNTRIES: [&str; 2] = ["T1", "XX"];
 
@@ -31,10 +31,10 @@ struct Counts {
     /// Changes every day, so that editors cannot be followed for longer.
     salt: [u8; 32],
     reads: HashMap<String, u32>,
-    facts: HashMap<String, u32>,
-    targets: HashMap<String, u32>,
+    batches: HashMap<String, u32>,
+    images: HashMap<String, u32>,
     hourly_reads: u32,
-    hourly_facts: u32,
+    hourly_batches: u32,
     used: HashMap<String, u64>,
 }
 
@@ -121,7 +121,8 @@ impl Guard {
             *counts = Counts { day: now / DAY, salt, used, ..Counts::default() };
         }
         if counts.hour != now / HOUR {
-            (counts.hour, counts.hourly_reads, counts.hourly_facts) = (now / HOUR, 0, 0);
+            (counts.hour, counts.hourly_reads, counts.hourly_batches) =
+                (now / HOUR, 0, 0);
             counts.used.retain(|_, expiry| *expiry > now);
         }
         counts
@@ -134,8 +135,8 @@ impl Guard {
 
     /// A puzzle for one batch of one network.
     pub fn challenge(&self, network: &str) -> (String, u32) {
-        let reads = self.counts().reads.get(network).copied().unwrap_or(0);
-        let bits = (BITS + reads / READS_PER_BIT).min(MAX_BITS);
+        let batches = self.counts().batches.get(network).copied().unwrap_or(0);
+        let bits = (BITS + batches / BATCHES_PER_BIT).min(MAX_BITS);
         let nonce = hex(&random_bytes()[..16]);
         let text = format!("{nonce}.{}.{bits}", now() + TOKEN_SECONDS);
         let signature = self.signature(&format!("{text}.{network}")).finalize();
@@ -176,20 +177,21 @@ impl Guard {
         true
     }
 
-    /// Counts one fact for each of `places`, or none if one has had enough.
-    pub fn may_add(&self, network: &str, places: Vec<String>) -> bool {
+    pub fn may_upload(&self, network: &str) -> bool {
         let mut counts = self.counts();
-        let added = places.len() as u32;
-        let own = counts.facts.get(network).copied().unwrap_or(0) + added;
-        let all = counts.hourly_facts + added;
-        let mut targets = counts.targets.clone();
-        places.into_iter().for_each(|place| *targets.entry(place).or_default() += 1);
-        let is_full = targets.values().any(|&count| count > FACTS_PER_TARGET);
-        if own > FACTS_PER_NETWORK || all > FACTS_PER_HOUR || is_full {
+        let own = counts.images.entry(network.to_string()).or_default();
+        *own += 1;
+        *own <= IMAGES_PER_NETWORK
+    }
+
+    pub fn may_suggest(&self, network: &str) -> bool {
+        let mut counts = self.counts();
+        let own = counts.batches.get(network).copied().unwrap_or(0) + 1;
+        if own > BATCHES_PER_NETWORK || counts.hourly_batches >= BATCHES_PER_HOUR {
             return false;
         }
-        (counts.targets, counts.hourly_facts) = (targets, all);
-        counts.facts.insert(network.to_string(), own);
+        counts.hourly_batches += 1;
+        counts.batches.insert(network.to_string(), own);
         true
     }
 
@@ -261,20 +263,17 @@ mod tests {
     }
 
     #[test]
-    fn networks_pages_and_everyone_have_limits() {
+    fn networks_and_everyone_have_limits() {
         let guard = guard();
-        assert_eq!(guard.challenge("a").1, BITS);
         assert!((0..READS_PER_NETWORK).all(|_| guard.may_read("a", 1)));
         assert!(!guard.may_read("a", 1) && guard.may_read("b", 1));
-        assert_eq!(guard.challenge("a").1, MAX_BITS);
 
-        let facts = |place: &str, count: u32| vec![place.to_string(); count as usize];
-        assert!(guard.may_add("a", facts("work 1", FACTS_PER_TARGET)));
-        assert!(!guard.may_add("b", facts("work 1", 1)), "the book has enough");
-        assert!(guard.may_add("b", facts("work 2", 1)));
-        let full = (3..7).all(|work| {
-            guard.may_add("a", facts(&format!("work {work}"), FACTS_PER_TARGET))
-        });
-        assert!(full && !guard.may_add("a", facts("work 9", 1)));
+        assert_eq!(guard.challenge("a").1, BITS);
+        assert!((0..BATCHES_PER_NETWORK).all(|_| guard.may_suggest("a")));
+        assert!(!guard.may_suggest("a") && guard.may_suggest("b"));
+        assert_eq!(guard.challenge("a").1, BITS + BATCHES_PER_NETWORK / BATCHES_PER_BIT);
+        let others =
+            (0..BATCHES_PER_HOUR).filter(|other| guard.may_suggest(&other.to_string()));
+        assert_eq!(others.count() as u32, BATCHES_PER_HOUR - BATCHES_PER_NETWORK - 1);
     }
 }

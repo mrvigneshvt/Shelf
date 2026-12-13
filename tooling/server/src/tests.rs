@@ -542,45 +542,213 @@ impl Test {
         Test::start(directory)
     }
 
-    async fn editing(&self, method: &str, address: &str, key: &str) -> Answer {
+    async fn editing(&self, key: &str, address: &str, body: Option<Vec<u8>>) -> Answer {
         let request = Request::builder()
-            .method(method)
+            .method(if body.is_some() { "POST" } else { "GET" })
             .uri(address)
             .header(header::AUTHORIZATION, format!("Bearer {key}"))
             .header(header::ORIGIN, "https://shlf.bid")
             .header(header::CONTENT_TYPE, "application/json")
             .header("x-visitor-address", "198.51.100.7")
             .header("cf-ipcountry", "DE");
-        self.send(request.body(Body::from("{}")).unwrap()).await
+        let body = Body::from(body.unwrap_or_default());
+        self.send(request.body(body).unwrap()).await
+    }
+
+    async fn puzzle(&self, key: &str, solved_for: &str) -> (String, u64) {
+        let challenge = self.editing(key, "/edits/challenge", None).await;
+        let challenge: Value = serde_json::from_str(&challenge.text).unwrap();
+        let token = challenge["token"].as_str().unwrap().to_string();
+        let bits = challenge["bits"].as_u64().unwrap() as u32;
+        let counter = crate::edits::solve(&token, solved_for, bits);
+        (token, counter)
+    }
+
+    async fn edit(&self, key: &str, edits: Value) -> (u16, Value) {
+        let batch = json!({ "edits": edits, "note": "Hello" }).to_string();
+        let (token, counter) = self.puzzle(key, &batch).await;
+        let body = json!({ "token": token, "counter": counter, "batch": batch });
+        let answer = self.editing(key, "/edits", Some(body.to_string().into())).await;
+        (answer.status.as_u16(), serde_json::from_str(&answer.text).unwrap())
+    }
+
+    async fn queue(&self) -> Value {
+        let answer = self.editing(EDIT_KEY, "/edits/queue", None).await;
+        serde_json::from_str(&answer.text).unwrap()
+    }
+
+    async fn decide(&self, decision: Value) -> (u16, Value) {
+        let body = Some(decision.to_string().into());
+        let answer = self.editing(EDIT_KEY, "/edits/queue", body).await;
+        self.reloaded().await;
+        (answer.status.as_u16(), serde_json::from_str(&answer.text).unwrap())
+    }
+
+    /// The server reads the edits again as soon as they are written.
+    async fn reloaded(&self) {
+        tokio::time::sleep(std::time::Duration::from_millis(400)).await;
     }
 }
 
+fn change(field: &str, old: &str, value: &str) -> Value {
+    let mut edit = json!({ "kind": "work", "id": 12, "field": field, "value": value,
+        "source": "https://library.example.com/dune" });
+    if !old.is_empty() {
+        edit["old"] = json!(old);
+    }
+    if ["title", "summary", "cover"].contains(&field) {
+        edit["language"] = json!("en");
+    }
+    edit
+}
+
 #[tokio::test]
-async fn editing_is_closed_without_the_key() {
-    let closed = Test::new();
-    let open = Test::with_key();
-    for (method, address) in
-        [("GET", "/edits"), ("GET", "/edits/challenge"), ("POST", "/edits")]
-    {
-        for (test, key) in [(&closed, EDIT_KEY), (&open, "wrong"), (&open, "")] {
-            let answer = test.editing(method, address, key).await;
-            assert_eq!(answer.status, StatusCode::FORBIDDEN, "{address} {key}");
-            assert!(answer.text.contains("Editing is closed"), "{}", answer.text);
+async fn only_the_key_opens_the_queue() {
+    let test = Test::with_key();
+    for key in ["", "wrong"] {
+        for body in [None, Some(br#"{"undo":{"batch":"x"}}"#.to_vec())] {
+            let answer = test.editing(key, "/edits/queue", body).await;
+            assert_eq!(answer.status, StatusCode::FORBIDDEN, "{}", answer.text);
         }
+        let image = format!("/edits/image/{}", "0".repeat(32));
+        assert_eq!(test.editing(key, &image, None).await.status, StatusCode::FORBIDDEN);
     }
-    assert_eq!(open.editing("GET", "/edits", EDIT_KEY).await.status, StatusCode::OK);
-    let unknown = open.editing("GET", "/edits/challenge", EDIT_KEY).await;
-    assert!(unknown.text.contains("over Tor"), "no list of exits: {}", unknown.text);
-    assert_eq!(unknown.header(header::CACHE_CONTROL), "no-store");
+    let answer = test.editing(EDIT_KEY, "/edits/queue", None).await;
+    assert_eq!(answer.status, StatusCode::OK);
+    assert_eq!(answer.header(header::CACHE_CONTROL), "no-store");
+
+    let without_address = test.get("/edits/challenge").await;
+    assert_eq!(without_address.status, StatusCode::FORBIDDEN, "like over Tor");
+    let foreign = Request::post("/edits").header(header::ORIGIN, "https://example.com");
+    let foreign = test.send(foreign.body(Body::from("{}")).unwrap()).await;
+    assert_eq!(foreign.status, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn suggestions_wait_and_edits_with_the_key_do_not() {
+    let test = Test::with_key();
+    let summary = "Paul Atreides learns the ways of the desert.";
+    let suggested = json!([
+        change("title", "Dune", "Dune, the Novel"),
+        change("summary", "", summary),
+        change("main_character", "", "Duncan Idaho"),
+    ]);
+    let (status, answer) = test.edit("", suggested.clone()).await;
+    assert_eq!((status, &answer["waiting"]), (200, &json!(true)), "{answer}");
+    assert_eq!(test.edit("", suggested).await.0, 409, "suggested twice");
+    test.reloaded().await;
+    assert!(!test.page("/b/12/en").await.contains("Duncan Idaho"));
+
+    let queue = test.queue().await;
+    let waiting = &queue["waiting"][0];
+    assert_eq!(waiting["note"], "Hello");
+    assert_eq!(waiting["about"][0], json!({ "name": "Dune", "link": "/b/12/en" }));
+    let taken = json!([
+        change("title", "Dune", "Dune: The Novel"),
+        change("summary", "", summary),
+    ]);
+    let take = json!({ "take": { "batch": waiting["batch"], "edits": taken } });
+    let (status, answer) = test.decide(take.clone()).await;
+    assert_eq!(status, 200, "{answer}");
+    assert_eq!(test.decide(take).await.0, 409, "decided twice");
+    let page = test.page("/b/12/en").await;
+    assert!(page.contains("<h1>Dune: The Novel</h1>") && page.contains(summary));
+    assert!(!page.contains("Duncan Idaho"), "left out by the reviewer");
+    let work = test.json("/api/v1/works/12").await;
+    assert_eq!(
+        (&work["title"], &work["description"]["text"]),
+        (&json!("Dune: The Novel"), &json!(summary),)
+    );
+
+    let (status, answer) =
+        test.edit(EDIT_KEY, json!([change("main_character", "", "Emil Falk")])).await;
+    assert_eq!(status, 200, "{answer}");
+    test.reloaded().await;
+    assert!(test.page("/b/12/en").await.contains("Emil Falk"));
+    let undo = json!({ "undo": { "batch": answer["batch"] } });
+    assert_eq!(test.decide(undo).await.1["undone"], 1);
+    assert!(!test.page("/b/12/en").await.contains("Emil Falk"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn useless_suggestions_are_refused_with_a_reason() {
+    let test = Test::with_key();
+    let mut unsourced = change("main_character", "", "Duncan Idaho");
+    unsourced["source"] = json!("");
+    for (edit, reason) in [
+        (change("title", "", "Dune Two"), "a value already"),
+        (change("title", "Dun", "Dune Two"), "not on the page"),
+        (change("title", "Dune", "Dune"), "on the page already"),
+        (change("title", "Dune", ""), "no value"),
+        (change("summary", "", "Visit www.example.com for cheap watches"), "no links"),
+        (change("cover", "", &"0".repeat(32)), "image again"),
+        (unsourced, "where this can be read"),
+    ] {
+        let (status, answer) = test.edit("", json!([edit])).await;
+        assert_eq!(status, 422);
+        assert!(answer.to_string().contains(reason), "{reason}: {answer}");
+    }
+    assert_eq!(test.queue().await["waiting"], json!([]));
+}
+
+fn png() -> Vec<u8> {
+    let image = image::RgbImage::from_fn(300, 450, |x, y| {
+        image::Rgb([(x * 7 % 256) as u8, (y * 5 % 256) as u8, (x * y % 256) as u8])
+    });
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    image.write_to(&mut bytes, image::ImageFormat::Png).unwrap();
+    bytes.into_inner()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn new_books_have_a_page_with_their_cover_once_accepted() {
+    let test = Test::with_key();
+    let hash = Sha256::digest(png());
+    let hash: String = hash.iter().map(|byte| format!("{byte:02x}")).collect();
+    let (token, counter) = test.puzzle("", &hash).await;
+    let address = format!("/edits/image?token={token}&counter={counter}");
+    let uploaded = test.editing("", &address, Some(png())).await;
+    let uploaded: Value = serde_json::from_str(&uploaded.text).unwrap();
+    let image = uploaded["image"].as_str().expect("image is kept").to_string();
+    let shown = format!("/i/{image}/320.avif");
+    assert_eq!(test.get(&shown).await.status, StatusCode::NOT_FOUND, "not yet");
+
+    let field = |field: &str, value: &str| {
+        json!({ "kind": "new", "id": 1, "field": field, "value": value,
+            "source": "https://library.example.com/harbour" })
+    };
+    let title = field("title", "The Harbour");
+    assert_eq!(test.edit("", json!([title])).await.0, 422, "no author");
+    let known = [field("title", "Dune"), field("author", "Frank Herbert")];
+    let known = json!([known[0], known[1], field("language", "en")]);
+    assert!(test.edit("", known).await.1.to_string().contains("already"));
+
+    let book = json!([
+        title,
+        field("author", "Frank Herbert"),
+        field("language", "en"),
+        field("cover", &image),
+    ]);
+    let (status, answer) = test.edit("", book).await;
+    assert_eq!(status, 200, "{answer}");
+    let waiting = test.queue().await["waiting"][0].clone();
+    let take = json!({ "batch": waiting["batch"], "edits": waiting["edits"] });
+    let (_, answer) = test.decide(json!({ "take": take })).await;
+    assert_eq!(answer["links"], json!(["/n/1001"]), "{answer}");
+    let page = test.page("/n/1001").await;
+    assert!(page.contains("<h1>The Harbour</h1>") && page.contains(&shown));
+    let cover = test.get(&shown).await;
+    assert_eq!(cover.header(header::CONTENT_TYPE), "image/avif");
+    assert!(test.page("/s?q=harbour").await.contains("/n/1001"));
+    assert_eq!(test.get("/n/1002").await.status, StatusCode::NOT_FOUND);
 }
 
 #[tokio::test]
-async fn added_facts_are_on_the_page_until_undone() {
+async fn edits_are_escaped_and_undone_by_command() {
     let directory = Test::prepare(&[CATALOGUE], FACTS);
     let line = |batch: &str, value: &str| {
         let fact = json!({ "batch": batch, "editor": "e1", "added": 1, "kind": "work",
-            "id": 12, "field": "main_character", "value": value, "detail": "",
-            "year": null, "source": "https://en.wikipedia.org/wiki/Dune" });
+            "id": 12, "field": "main_character", "value": value });
         format!("{fact}\n")
     };
     let log = directory.join("data/edits.jsonl");
@@ -589,7 +757,7 @@ async fn added_facts_are_on_the_page_until_undone() {
     assert_eq!(crate::undo_edits(&directory.join("data"), "b2").unwrap(), 1);
     let test = Test::start(directory);
     let page = test.page("/b/12/en").await;
-    assert!(page.contains("Mira &#60;i&#62;Tollander"), "facts are escaped");
+    assert!(page.contains("Mira &#60;i&#62;Tollander"));
     assert!(!page.contains("Emil Falk"));
     assert_eq!(fs::read_to_string(log).unwrap().lines().count(), 3, "the log keeps all");
 }

@@ -50,6 +50,7 @@ struct AuthorPage<'a> {
     link: String,
     data: String,
     rows: Vec<Row<'a>>,
+    added: Vec<Row<'a>>,
     previous: Option<String>,
     next: Option<String>,
 }
@@ -106,13 +107,9 @@ fn author(shelf: &Shelf, number: u32, code: Option<&str>, page: usize) -> Respon
     });
 
     let about = shelf.facts.author(number);
-    let name = books.author_name(index, Some(language));
+    let name = shelf.author_name(index, Some(language));
     let person = books.person(index);
-    let (bio, is_translated) = shelf.bio(number, &person, own_code);
-    let researched = about.text_in("bio", own_code);
-    let researched = researched.filter(|_| bio.is_empty() || own_code != "en");
-    let is_translated = is_translated && researched.is_none();
-    let bio = researched.unwrap_or(bio).replace("**", "");
+    let (bio, is_translated) = shelf.shown_bio(number, &person, own_code);
     let photo = shelf.photo(number, PHOTO);
     let mut identifiers = person.identifiers;
     if photo.is_some() {
@@ -179,6 +176,10 @@ fn author(shelf: &Shelf, number: u32, code: Option<&str>, page: usize) -> Respon
         link: pager.link,
         data: linked_data(data),
         rows: rows.collect(),
+        added: super::new::rows(shelf, |_, authors| {
+            let is_own = |name: &&str| books.author_of_name(name) == Some(index);
+            page == 0 && authors.iter().any(is_own)
+        }),
         previous: pager.previous,
         next: pager.next,
         awards,

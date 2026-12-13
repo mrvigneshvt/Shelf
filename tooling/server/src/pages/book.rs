@@ -149,7 +149,7 @@ fn page(shelf: &Shelf, number: u32) -> Response {
     let label = shelf.series_label(edition).unwrap_or_default();
     let headline =
         headline(&card, series.as_ref(), &label, shelf.first_author(&card), &free);
-    let year = year(edition);
+    let year = year(shelf, edition);
     let overview = joined(&[&year, english_name(code), &label], " · ");
     let stats = stats(edition);
     let tags = tags(shelf, number, &card, about);
@@ -397,10 +397,10 @@ fn researched(
     about: &About,
     details: &Details,
 ) -> Vec<Detail> {
-    let has_series = edition.series().is_some();
+    let has_series = shelf.series_place(edition).is_some();
     let is_shown = |fact: &&Fact| match fact.field {
         "series" => !has_series,
-        "first_published" => fact.year != Some(i32::from(edition.year)),
+        "first_published" => fact.value != year(shelf, edition),
         "original_title" => details.original_title.is_empty(),
         _ => true,
     };

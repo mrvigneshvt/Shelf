@@ -11,7 +11,7 @@ database is mapped into memory and nothing is unpacked or searched through.
 | `templates/`, `src/pages.rs`, `src/pages/` | Book, author, series, language and search pages (askama) |
 | `src/api.rs` | JSON API: checks the parameters, [`bookinfo`](https://github.com/tn3w/bookinfo) answers. The tests check every answer against `openapi.json` |
 | `src/shelf.rs` | The books, facts and translations `bookinfo` reads, and their addresses on the site |
-| `src/edits.rs`, `src/edits/` | Facts added in the editor: `rules.rs` has the fields, `page.rs` reads sources, `guard.rs` keeps bots away, `log.rs` stores and undoes |
+| `src/edits.rs`, `src/edits/` | Facts added in the editor: `rules.rs` has the fields, `page.rs` reads sources, `guard.rs` keeps bots away, `log.rs` stores, queues and undoes |
 | `src/covers.rs` | Fetches, trims, encodes and keeps covers |
 | `src/sitemap.rs`, `src/requests.rs` | Run after a build: sitemaps, and texts to translate |
 | `src/lib.rs` | `router()`: the dynamic routes, one address per page, caching, loading |
@@ -26,7 +26,7 @@ cargo run --release -- <catalogues> <data> <covers> [address]
 | Directory | Contains |
 | --- | --- |
 | `<catalogues>` | `catalogue-<date>/` with the parts of `books.bin` and, uploaded last, `books.json`. The newest complete one is used |
-| `<data>` | `facts.jsonl` from `tooling/lab`, `translations/` from `tooling/translate.py`, `sitemap.xml` and `sitemap/`, `edits.jsonl` and `edits.key` of the editor. All optional |
+| `<data>` | `facts.jsonl` from `tooling/lab`, `translations/` from `tooling/translate.py`, `sitemap.xml` and `sitemap/`, and the files of the editor. All optional |
 | `<covers>` | Encoded covers and what could not be found, filled by the server |
 
 Everything is checked once a minute and swapped as a whole; broken files keep what is loaded.
@@ -43,34 +43,49 @@ same `router()` inside a larger server that adds both.
 
 ## Editor
 
-`/edit` adds facts about books and authors, without an account. It is closed unless
-`<data>/edits.key` holds the SHA-256 of a key, and then only opens with it:
-`/edit#key=<key>&page=/b/10/en`. What follows `#` never reaches a log. Delete the file to
-close the editor at once.
+`/edit` changes books, authors and series and adds new books, without an account. `#page=`
+opens a page, `#new=` a new book, `#many=` a table or JSON with many changes. Changes follow
+`static/edit.schema.json`: a new value, a better one for `old`, or the removal of `old`.
 
-No check tells people from programs for certain, so spam has to be impossible to write:
+Without the key a change is a suggestion: it waits in a queue nobody else sees. `/review`
+lists the queue for those with the key, who accept, amend or reject each change, reject all
+of a sender, and undo what is on the pages. With the key changes are on the pages a second
+later. `<data>/edits.key` holds the SHA-256 of the key. Opening `/review#key=<key>` once
+keeps the key in that browser; what follows `#` never reaches a log.
 
-- **Fixed fields.** Batches follow `static/edit.schema.json`: a field, a value, a source.
-  No descriptions, no links, nothing that is an opinion.
-- **Proof.** The server reads the source and takes a fact only if the page is called like the
-  book or author and says the value word for word. Sources are Wikipedia, as it was a week
-  ago, ISFDB and the BnF. No other address is ever fetched.
-- **Only gaps.** Known values cannot be replaced or removed.
-- **Cost.** Each batch needs a puzzle (SHA-256, harder with use) that is signed for one
-  network and counts once. Requests must come from the page itself.
-- **Limits** per network (/24 or /48), per book or author, and for everyone per hour.
+Edits are kept apart from what `tooling/lab` finds, in files that are only added to:
+
+| File in `<data>` | Holds |
+| --- | --- |
+| `edits.jsonl` | Changes that are on the pages, and what was undone |
+| `suggestions.jsonl` | Changes that wait, and which were decided |
+| `images/`, `images/waiting/` | Accepted images in three sizes (AVIF), and uploads for 60 days |
+| `edits.closed` | While it exists only those with the key can send anything |
+
+`src/shelf.rs` lays edits over the catalogue, so they win over the catalogue and the lab.
+New books are at `/n/<number>` until a catalogue has them. Only the sender's browser
+remembers what was sent from it, and shows it on the page as waiting.
+
+Since nothing unchecked is ever public, spam has no readers. This keeps the queue clean:
+
+- **Cost.** Each batch and image needs a puzzle (SHA-256, harder with use) that is signed
+  for one network and counts once. Requests must come from the page itself.
+- **Limits** per network (/24 or /48) and for everyone per hour, and for what waits.
+- **Form.** Fixed fields, no links or markup in texts, and only changes that change
+  something. Images are decoded and encoded anew.
+- **Check.** Values with a source at Wikipedia (as it was a week ago), ISFDB or the BnF are
+  looked up there, and the queue shows whether the page says so. No other address is ever
+  fetched.
 - **No Tor.** Neither over the onion address nor from exits: Cloudflare's country `T1` and
-  the Tor Project's list, without which nobody can edit. The proxy in front must set
-  `X-Visitor-Address` itself and drop the one of visitors.
+  the Tor Project's list, without which nobody can send anything. The proxy in front must
+  set `X-Visitor-Address` itself and drop the one of visitors.
 
-Facts are on the pages a second later. With `PURGE_ZONE` and `PURGE_TOKEN` (a Cloudflare
-token that may only purge) Cloudflare forgets the changed pages too.
-
-The log `edits.jsonl` is only added to and holds no addresses, just a name for a network that
-changes every day. To undo a batch, or all of such an editor:
+With `PURGE_ZONE` and the systemd credential `purge-token` (a Cloudflare token that may only
+purge) Cloudflare forgets changed pages. The files hold no addresses, just a name for a
+network that changes every day. To undo a batch, or all of such a sender:
 
 ```sh
-shelf-site undo <data> <batch or editor>
+shelf-site undo <data> <batch or sender>
 ```
 
 ## Behaviour

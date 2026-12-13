@@ -1,11 +1,16 @@
-use super::page::{Page, has_compact_script, normalized};
-use bookinfo::offline::languages::english_name;
+use super::page::{Page, has_compact_script, is_mark};
+use bookinfo::offline::{isbn::isbn_key, languages::english_name};
+use reqwest::Url;
 use serde::{Deserialize, Serialize};
+use std::ops::RangeInclusive;
 
-pub const MAX_EDITS: usize = 20;
-pub const MAX_SOURCES: usize = 3;
-const MAX_VALUE: usize = 100;
+pub const MAX_EDITS: usize = 50;
+pub const MAX_SOURCES: usize = 10;
+const MAX_NAME: usize = 100;
+const MAX_TITLE: usize = 300;
 const MAX_WORDS: usize = 12;
+const TEXT_LENGTH: RangeInclusive<usize> = 20..=4000;
+const MAX_ADDRESS: usize = 400;
 const PAGE_WORDS: [&str; 9] = [
     "page", "pages", "seiten", "páginas", "pagine", "paginas", "pagina", "sidor", "stron",
 ];
@@ -13,10 +18,18 @@ const PAGE_WORDS: [&str; 9] = [
 #[derive(Clone, Copy, PartialEq)]
 enum Shape {
     Name,
+    Title,
+    /// Sentences in the language of the edit.
+    Text,
     Pages,
     Year,
     Date,
     Language,
+    Audience,
+    Address,
+    Isbn,
+    /// The name of an image that was uploaded before.
+    Image,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -24,6 +37,8 @@ enum Detail {
     None,
     Volume,
     Language,
+    /// The name of the site a link leads to.
+    Site,
     /// One of these, and the edit names a year.
     OneOf(&'static [&'static str]),
 }
@@ -33,7 +48,7 @@ struct Rule {
     field: &'static str,
     shape: Shape,
     detail: Detail,
-    /// Whether a book or author has only one.
+    /// Whether a book or author has only one, texts one per language.
     single: bool,
 }
 
@@ -51,20 +66,32 @@ const fn rule(
     Rule { kind, field, shape, detail, single }
 }
 
-/// Only what a page can prove. Descriptions, links and opinions are not editable.
-const RULES: [Rule; 24] = [
-    rule("work", "series", Shape::Name, Detail::Volume, true),
+const RULES: [Rule; 55] = [
+    rule("work", "title", Shape::Title, Detail::None, true),
+    rule("work", "summary", Shape::Text, Detail::None, true),
     rule("work", "first_published", Shape::Year, Detail::None, true),
-    rule("work", "original_title", Shape::Name, Detail::None, true),
+    rule("work", "series", Shape::Name, Detail::Volume, true),
+    rule("work", "original_title", Shape::Title, Detail::None, true),
     rule("work", "original_language", Shape::Language, Detail::None, true),
+    rule("work", "title_translation", Shape::Title, Detail::Language, false),
+    rule("work", "translator", Shape::Name, Detail::Language, false),
+    rule("work", "illustrator", Shape::Name, Detail::None, false),
     rule("work", "page_count", Shape::Pages, Detail::None, true),
     rule("work", "main_character", Shape::Name, Detail::None, false),
     rule("work", "setting_place", Shape::Name, Detail::None, false),
-    rule("work", "translator", Shape::Name, Detail::Language, false),
-    rule("work", "illustrator", Shape::Name, Detail::None, false),
-    rule("work", "title_translation", Shape::Name, Detail::Language, false),
+    rule("work", "setting_period", Shape::Name, Detail::None, false),
+    rule("work", "tag", Shape::Name, Detail::None, false),
+    rule("work", "theme", Shape::Name, Detail::None, false),
+    rule("work", "form", Shape::Name, Detail::None, true),
+    rule("work", "audience", Shape::Audience, Detail::None, true),
     rule("work", "award", Shape::Name, RESULTS, false),
-    rule("work", "adaptation", Shape::Name, ADAPTATIONS, false),
+    rule("work", "adaptation", Shape::Title, ADAPTATIONS, false),
+    rule("work", "related_work", Shape::Title, Detail::None, false),
+    rule("work", "link", Shape::Address, Detail::Site, false),
+    rule("work", "cover", Shape::Image, Detail::None, true),
+    rule("work", "other", Shape::Text, Detail::None, false),
+    rule("author", "name", Shape::Name, Detail::None, true),
+    rule("author", "bio", Shape::Text, Detail::None, true),
     rule("author", "born", Shape::Date, Detail::None, true),
     rule("author", "birthplace", Shape::Name, Detail::None, true),
     rule("author", "died", Shape::Date, Detail::None, true),
@@ -74,23 +101,79 @@ const RULES: [Rule; 24] = [
     rule("author", "education", Shape::Name, Detail::None, false),
     rule("author", "writing_language", Shape::Language, Detail::None, false),
     rule("author", "movement", Shape::Name, Detail::None, false),
+    rule("author", "influence", Shape::Name, Detail::None, false),
     rule("author", "pseudonym", Shape::Name, Detail::None, false),
     rule("author", "legal_name", Shape::Name, Detail::None, true),
     rule("author", "award", Shape::Name, RESULTS, false),
+    rule("author", "missing_work", Shape::Title, Detail::None, false),
+    rule("author", "link", Shape::Address, Detail::Site, false),
+    rule("author", "photo", Shape::Image, Detail::None, true),
+    rule("author", "other", Shape::Text, Detail::None, false),
+    rule("new", "title", Shape::Title, Detail::None, true),
+    rule("new", "author", Shape::Name, Detail::None, false),
+    rule("new", "language", Shape::Language, Detail::None, true),
+    rule("new", "first_published", Shape::Year, Detail::None, true),
+    rule("new", "summary", Shape::Text, Detail::None, true),
+    rule("new", "cover", Shape::Image, Detail::None, true),
+    rule("new", "isbn", Shape::Isbn, Detail::None, false),
+    rule("new", "publisher", Shape::Name, Detail::None, false),
+    rule("new", "page_count", Shape::Pages, Detail::None, true),
+    rule("new", "series", Shape::Name, Detail::Volume, true),
+    rule("new", "translator", Shape::Name, Detail::Language, false),
+    rule("new", "original_title", Shape::Title, Detail::None, true),
+    rule("new", "tag", Shape::Name, Detail::None, false),
 ];
+/// Fields of the catalogue with a value for every language.
+const WRITTEN: [&str; 5] = ["title", "summary", "cover", "name", "bio"];
+/// A book the catalogue does not have.
+pub const NEW: &str = "new";
+pub const NEEDED: [&str; 3] = ["title", "author", "language"];
+/// Notes for the one who checks, shown on no page.
+pub const OTHER: &str = "other";
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
+/// A new value, a better one for `old`, or without `value` the removal of `old`.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields, default)]
 pub struct Edit {
     pub kind: String,
     pub id: u32,
     pub field: String,
     pub value: String,
-    #[serde(default)]
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub old: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub detail: String,
-    #[serde(default)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub year: Option<i32>,
+    /// Of texts, titles and names.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub language: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub source: String,
+}
+
+/// What reading the source of an edit showed.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum Check {
+    Proven,
+    /// The source says something else, or is about something else.
+    Doubtful,
+    /// Nobody read the source, or no program can judge the edit.
+    Open,
+}
+
+pub fn fields(kind: &str) -> impl Iterator<Item = &'static str> {
+    RULES.iter().filter(move |rule| rule.kind == kind).map(|rule| rule.field)
+}
+
+pub fn is_written(kind: &str, field: &str) -> bool {
+    kind != NEW && WRITTEN.contains(&field)
+}
+
+pub fn is_single(kind: &str, field: &str) -> bool {
+    let mut rules = RULES.iter();
+    rules.any(|rule| rule.kind == kind && rule.field == field && rule.single)
 }
 
 impl Edit {
@@ -98,22 +181,44 @@ impl Edit {
         RULES.iter().find(|rule| rule.kind == self.kind && rule.field == self.field)
     }
 
-    pub fn is_single(&self) -> bool {
-        self.rule().is_some_and(|rule| rule.single)
-    }
-
-    /// What is wrong with the form of the edit, before any page is read.
+    /// What is wrong with the form of the edit.
     pub fn flaw(&self) -> Option<&'static str> {
         let Some(rule) = self.rule() else { return Some("this field cannot be edited") };
+        let is_source = self.source.is_empty() || is_address(&self.source);
+        if !is_source {
+            return Some("the source is not a web address starting with https://");
+        }
+        let is_written = is_written(rule.kind, rule.field);
+        if is_written != is_language(&self.language)
+            || !is_written && !self.language.is_empty()
+        {
+            return Some("the language is missing or not known");
+        }
+        if self.value.is_empty() {
+            let is_kept = ["title", "name"].contains(&rule.field);
+            let is_empty = self.old.is_empty() || is_kept;
+            return is_empty.then_some("there is no value");
+        }
         let is_value = match rule.shape {
             Shape::Name => is_name(&self.value),
+            Shape::Title => is_line(&self.value, MAX_TITLE),
+            Shape::Text => is_text(&self.value),
             Shape::Pages => number(&self.value).is_some_and(|pages| pages <= 9999),
             Shape::Year => year_of(&self.value).is_some() && self.value.len() == 4,
             Shape::Date => date(&self.value).is_some(),
             Shape::Language => is_language(&self.value),
+            Shape::Audience => AUDIENCES.contains(&self.value.as_str()),
+            Shape::Address => is_address(&self.value),
+            Shape::Isbn => isbn_key(&self.value).is_some(),
+            Shape::Image => is_image(&self.value),
         };
         if !is_value {
-            return Some("the value does not have the form of this field");
+            return Some(match rule.shape {
+                Shape::Text => "texts have 20 to 4000 letters, no links and no markup",
+                Shape::Date => "dates look like 1912 or 1912-11-12",
+                Shape::Year => "years have four digits",
+                _ => "the value does not have the form of this field",
+            });
         }
         let is_detail = match rule.detail {
             Detail::None => self.detail.is_empty(),
@@ -122,9 +227,10 @@ impl Edit {
                     || number(&self.detail).is_some_and(|volume| volume <= 999)
             }
             Detail::Language => {
-                let is_known = is_language(&self.detail);
-                is_known || self.detail.is_empty() && self.field != "title_translation"
+                is_language(&self.detail)
+                    || self.detail.is_empty() && self.field != "title_translation"
             }
+            Detail::Site => is_name(&self.detail),
             Detail::OneOf(known) => known.contains(&self.detail.as_str()),
         };
         if !is_detail {
@@ -139,16 +245,31 @@ impl Edit {
         }
     }
 
+    /// Whether visitors have to say where they know it from.
+    pub fn needs_source(&self) -> bool {
+        let is_own_text =
+            ["summary", "cover", "photo", OTHER].contains(&self.field.as_str());
+        !is_own_text && !self.value.is_empty()
+    }
+
+    pub fn can_be_proven(&self) -> bool {
+        let shape = self.rule().map(|rule| rule.shape);
+        let shape = shape.filter(|_| self.kind != NEW && !self.value.is_empty());
+        let is_judged =
+            [Shape::Text, Shape::Address, Shape::Audience, Shape::Image, Shape::Isbn];
+        shape.is_some_and(|shape| !is_judged.contains(&shape))
+    }
+
     /// Whether the page states the value, its detail and its year.
     pub fn is_proven(&self, page: &Page) -> bool {
         let Some(rule) = self.rule() else { return false };
         let states_value = match rule.shape {
-            Shape::Name | Shape::Year => page.states(&self.value),
             Shape::Pages => page.states_near(&self.value, &PAGE_WORDS),
             Shape::Language => page.states(english_name(&self.value)),
             Shape::Date => date(&self.value).is_some_and(|(year, day)| {
                 page.states(year) && day.is_none_or(|day| page.states(day))
             }),
+            _ => page.states(&self.value),
         };
         let states_volume = rule.detail != Detail::Volume
             || self.detail.is_empty()
@@ -158,26 +279,66 @@ impl Edit {
     }
 }
 
+pub fn is_image(name: &str) -> bool {
+    name.len() == 32 && name.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+const AUDIENCES: [&str; 4] = ["children", "middle-grade", "young-adult", "adult"];
+
+fn is_address(text: &str) -> bool {
+    let is_plain =
+        |character: char| !character.is_whitespace() && !"<>\"'".contains(character);
+    let host = Url::parse(text).ok().and_then(|url| {
+        let is_web = url.scheme() == "https" && url.username().is_empty();
+        url.domain().filter(|_| is_web).map(str::to_string)
+    });
+    text.len() <= MAX_ADDRESS
+        && text.chars().all(is_plain)
+        && host.is_some_and(|host| host.contains('.'))
+}
+
+fn has_address(text: &str) -> bool {
+    let lowered = text.to_lowercase();
+    ["http", "www.", "://", ".com", ".net", ".org", ".ru", ".io", "@"]
+        .iter()
+        .any(|part| lowered.contains(part))
+}
+
+/// Characters that change how others are shown, and those of markup.
+fn is_hidden(character: char) -> bool {
+    matches!(character, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}'
+        | '\u{2060}'..='\u{206f}' | '\u{feff}' | '<' | '>')
+        || character.is_control()
+}
+
+fn is_line(value: &str, length: usize) -> bool {
+    value.trim() == value
+        && (1..=length).contains(&value.chars().count())
+        && value.chars().any(char::is_alphanumeric)
+        && !value.chars().any(is_hidden)
+        && !has_address(value)
+}
+
+fn is_text(value: &str) -> bool {
+    value.trim() == value
+        && TEXT_LENGTH.contains(&value.chars().count())
+        && !value.chars().any(|character| is_hidden(character) && character != '\n')
+        && !has_address(value)
+}
+
 /// A short name: no addresses, markup, invisible characters or sentences.
 fn is_name(value: &str) -> bool {
-    let is_visible = |character: char| {
+    let is_usual = |character: char| {
         character.is_alphanumeric()
             || " '’.,:;!?&()-–—/\"“”„«»·・ー々".contains(character)
     };
-    let lowered = value.to_lowercase();
-    let is_address = ["http", "www.", "://", ".com", ".net", ".org", ".ru", ".io"]
-        .iter()
-        .any(|part| lowered.contains(part));
-    let length = value.chars().count();
     let minimum = if has_compact_script(value) { 1 } else { 2 };
-    value.trim() == value
+    is_line(value, MAX_NAME)
+        && value.chars().count() >= minimum
         && !value.contains("  ")
-        && (minimum..=MAX_VALUE).contains(&length)
         && value.split(' ').count() <= MAX_WORDS
         && value.chars().any(char::is_alphabetic)
-        && value.chars().all(is_visible)
-        && !is_address
-        && !normalized(value).is_empty()
+        && value.chars().all(|character| is_usual(character) || is_mark(character))
 }
 
 fn is_language(code: &str) -> bool {
@@ -221,8 +382,7 @@ mod tests {
             field: field.into(),
             value: value.into(),
             detail: detail.into(),
-            year: None,
-            source: String::new(),
+            ..Edit::default()
         }
     }
 
@@ -239,8 +399,12 @@ mod tests {
             assert_eq!(edit("work", field, value, detail).flaw(), None, "{value}");
         }
         for (field, value, detail) in [
-            ("summary", "A very good book", ""),
+            ("cover", "A very good book", ""),
             ("link", "https://example.com", ""),
+            ("link", "http://example.com/a", "Example"),
+            ("link", "javascript:alert(1)", "Example"),
+            ("link", "https://127.0.0.1/", "Example"),
+            ("audience", "everyone", ""),
             ("main_character", "Buy at example.com", ""),
             ("main_character", "<b>Mira</b>", ""),
             ("main_character", "Mira\u{202e}", ""),
@@ -258,6 +422,40 @@ mod tests {
         assert!(edit("author", "born", "1912-11-12", "").flaw().is_none());
         assert!(edit("author", "born", "1912-13-12", "").flaw().is_some());
         assert!(edit("author", "page_count", "318", "").flaw().is_some());
+    }
+
+    #[test]
+    fn texts_name_their_language_and_hold_no_links() {
+        let text = |field: &str, value: &str, language: &str| {
+            let edit = edit("work", field, value, "");
+            Edit { language: language.into(), ..edit }.flaw()
+        };
+        let summary = "Mira sails home.\nThe harbour is gone.";
+        assert_eq!(text("summary", summary, "en"), None);
+        assert_eq!(text("title", "The Harbour", "en"), None);
+        for (field, value, language) in [
+            ("summary", summary, ""),
+            ("summary", summary, "xx"),
+            ("summary", "Too short.", "en"),
+            ("summary", "Buy it now at https://example.com today", "en"),
+            ("summary", "A <b>bold</b> tale of the old harbour", "en"),
+            ("title", "", "en"),
+            ("cover", "../../etc/passwd", "en"),
+            ("page_count", "318", "en"),
+        ] {
+            assert!(text(field, value, language).is_some(), "{field} {value}");
+        }
+    }
+
+    #[test]
+    fn values_can_be_removed_but_titles_only_replaced() {
+        let removal = |field: &str, old: &str, language: &str| {
+            let edit = edit("work", field, "", "");
+            Edit { old: old.into(), language: language.into(), ..edit }.flaw()
+        };
+        assert_eq!(removal("main_character", "Mira", ""), None);
+        assert!(removal("main_character", "", "").is_some());
+        assert!(removal("title", "The Harbour", "en").is_some());
     }
 
     #[test]
@@ -279,7 +477,7 @@ mod tests {
     fn the_published_schema_lists_the_same_fields() {
         let schema = include_str!("../../static/edit.schema.json");
         let schema: Value = serde_json::from_str(schema).unwrap();
-        for kind in ["work", "author"] {
+        for kind in ["work", "author", "new"] {
             let listed = schema["$defs"][kind]["properties"]["field"]["enum"].clone();
             let listed: Vec<String> = serde_json::from_value(listed).unwrap();
             let rules = RULES.iter().filter(|rule| rule.kind == kind);

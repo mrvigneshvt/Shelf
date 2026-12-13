@@ -9,7 +9,10 @@ use bookinfo::offline::{
     isbn::{isbn10, isbn13},
     library::is_open_library,
 };
-use image::{DynamicImage, GrayImage, ImageReader, Limits, imageops::FilterType};
+use image::{
+    DynamicImage, GrayImage, ImageReader, Limits, codecs::jpeg::JpegEncoder,
+    imageops::FilterType,
+};
 use ravif::{BitDepth, Encoder, Img};
 use reqwest::{Client, redirect};
 use rgb::FromSlice;
@@ -509,6 +512,33 @@ fn avif(image: &DynamicImage) -> Option<Vec<u8>> {
     Some(encoder.encode_rgb(pixels).ok()?.avif_file)
 }
 
+const KEPT_WIDTH: u32 = 1280;
+const PHOTO_WIDTHS: [u32; 3] = [96, 192, 384];
+
+/// An uploaded image as a small JPEG without anything else that was in the file.
+pub fn cleaned(bytes: &[u8]) -> Option<Vec<u8>> {
+    let image = scaled(&decode(bytes)?, Shape::Book, KEPT_WIDTH).to_rgb8();
+    let mut jpeg = Cursor::new(Vec::new());
+    let encoder = JpegEncoder::new_with_quality(&mut jpeg, 88);
+    image.write_with_encoder(encoder).ok()?;
+    Some(jpeg.into_inner())
+}
+
+/// Writes `<name>.<width>.avif` in three sizes.
+pub fn write_sizes(jpeg: &[u8], is_photo: bool, file: &Path) -> io::Result<()> {
+    let image = image::load_from_memory(jpeg).map_err(io::Error::other)?;
+    let (shape, widths) = match is_photo {
+        true => (Shape::Author, &PHOTO_WIDTHS[..]),
+        false => (Shape::Book, Shape::Book.widths()),
+    };
+    for &width in widths {
+        let encoded = avif(&scaled(&image, shape, width));
+        let encoded = encoded.ok_or_else(|| io::Error::other("image is not encoded"))?;
+        store(&file.with_extension(format!("{width}.avif")), &encoded);
+    }
+    Ok(())
+}
+
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
@@ -574,6 +604,29 @@ mod tests {
         }
         let cut = decode(&png(&scan)).unwrap();
         assert_eq!((cut.width(), cut.height()), (160, 260));
+    }
+
+    #[test]
+    fn uploads_are_encoded_anew_in_three_sizes() {
+        let upload = png(&gradient(1500, 2250));
+        let jpeg = cleaned(&upload).unwrap();
+        let kept = image::load_from_memory(&jpeg).unwrap();
+        assert_eq!((kept.width(), kept.height()), (1280, 1920));
+        assert!(cleaned(b"GIF89a<script>alert(1)</script>").is_none());
+
+        let directory =
+            std::env::temp_dir().join(format!("uploads-{}", std::process::id()));
+        write_sizes(&jpeg, false, &directory.join("name")).unwrap();
+        write_sizes(&jpeg, true, &directory.join("photo")).unwrap();
+        let mut files: Vec<String> = fs::read_dir(&directory)
+            .unwrap()
+            .map(|file| file.unwrap().file_name().into_string().unwrap())
+            .collect();
+        fs::remove_dir_all(directory).unwrap();
+        files.sort();
+        let book = ["name.160.avif", "name.320.avif", "name.640.avif"];
+        let photo = ["photo.192.avif", "photo.384.avif", "photo.96.avif"];
+        assert_eq!(files, [book, photo].concat());
     }
 
     #[test]

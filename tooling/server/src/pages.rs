@@ -1,10 +1,12 @@
 mod author;
 mod book;
 mod lists;
+mod new;
 
 pub use author::author_or_photo;
 pub use book::book_or_cover;
 pub use lists::{isbn, language, random, search, series};
+pub use new::new_book;
 
 use crate::{Loaded, MAX_PAGE, Site, moved, not_found, shelf::Shelf};
 use askama::Template;
@@ -90,7 +92,7 @@ fn row<'a>(shelf: &'a Shelf, number: u32) -> Row<'a> {
     let names =
         card.credits.iter().take(2).map(|&credit| shelf.books.credit_name(credit));
     let names = names.collect::<Vec<_>>().join(", ");
-    let year = year(edition);
+    let year = year(shelf, edition);
     let language = english_name(shelf.books.code(edition.language));
     let series = shelf.series_label(edition).unwrap_or_default();
     let rating = (edition.ratings >= MIN_RATINGS).then(|| edition.rating());
@@ -106,8 +108,11 @@ fn row<'a>(shelf: &'a Shelf, number: u32) -> Row<'a> {
 }
 
 /// The year of an edition, empty if unknown.
-fn year(edition: &Edition) -> String {
-    if edition.year > 0 { edition.year.to_string() } else { String::new() }
+fn year(shelf: &Shelf, edition: &Edition) -> String {
+    match shelf.year(edition) {
+        0 => String::new(),
+        year => year.to_string(),
+    }
 }
 
 /// The texts that are not empty, with a separator between them.

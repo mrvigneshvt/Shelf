@@ -26,6 +26,7 @@ struct FoundAuthor<'a> {
 #[template(path = "results.html")]
 struct Results<'a> {
     query: &'a str,
+    encoded: String,
     authors: Vec<FoundAuthor<'a>>,
     rows: Vec<Row<'a>>,
     previous: Option<String>,
@@ -95,15 +96,17 @@ pub async fn search(
         }
     });
     let base = format!("/s?q={}", encoded(query));
+    let lowered = query.to_lowercase();
+    let added = super::new::rows(&shelf, |title, authors| {
+        let text = format!("{title} {}", authors.join(" ")).to_lowercase();
+        page == 0 && lowered.split_whitespace().all(|word| text.contains(word))
+    });
+    let rows = found.iter().take(end).skip(start).map(|&number| row(&shelf, number));
     render(Results {
         query,
+        encoded: encoded(query),
         authors: authors.collect(),
-        rows: found
-            .iter()
-            .take(end)
-            .skip(start)
-            .map(|&number| row(&shelf, number))
-            .collect(),
+        rows: added.into_iter().chain(rows).collect(),
         previous: page.checked_sub(1).map(|page| page_link(&base, page)),
         next: (found.len() > end).then(|| page_link(&base, page + 1)),
     })
