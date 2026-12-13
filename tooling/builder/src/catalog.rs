@@ -98,6 +98,24 @@ const NOISE_WORDS: &[&str] = &[
     "audiobook",
     "large print",
     "bestselling backlist",
+    "texte imprimé",
+];
+/// Words that count or describe an edition at the end of a title, the latter ones only
+/// after a separator.
+const EDITION_COUNTS: &[&str] = &[
+    "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth", "tenth",
+    "eleventh", "twelfth", "revised", "updated", "expanded", "enlarged",
+];
+const EDITION_REMARKS: &[&str] = &[
+    "first",
+    "new",
+    "international",
+    "global",
+    "special",
+    "and",
+    "&",
+    "fully",
+    "completely",
 ];
 /// Words that make a bracket after a title a remark about the edition, the latter ones
 /// also at the end of a compound.
@@ -1575,6 +1593,44 @@ fn without_noise(title: &str) -> String {
     kept + rest
 }
 
+/// `Soil and Water, Third Edition` → `Soil and Water`.
+fn without_edition_tail(title: &str) -> &str {
+    let (head, last) = title.rsplit_once(' ').unwrap_or_default();
+    let last = last.trim_end_matches('.').to_lowercase();
+    if !["edition", "ed", "edn"].contains(&last.as_str()) {
+        return title;
+    }
+    let is_count = |word: &str| {
+        let ordinal =
+            ["st", "nd", "rd", "th"].iter().find_map(|end| word.strip_suffix(end));
+        ordinal.is_some_and(|number| number.parse::<u16>().is_ok())
+            || EDITION_COUNTS.contains(&word)
+    };
+    let mut head = head;
+    let mut counted = false;
+    while let Some((rest, word)) = head.rsplit_once(' ') {
+        let word = word.to_lowercase();
+        if !is_count(&word) && !EDITION_REMARKS.contains(&word.as_str()) {
+            break;
+        }
+        counted |= is_count(&word);
+        head = rest;
+    }
+    let name = head.trim_end_matches([' ', ',', ':', ';', '-', '–', '.']);
+    let before = name.rsplit(' ').next().unwrap_or_default().to_lowercase();
+    let is_phrase =
+        ENGLISH_SMALL_WORDS.contains(&before.as_str()) || before.ends_with("'s");
+    let is_apart = name.len() < head.len() && last == "edition";
+    let is_remark = is_apart || counted && !is_phrase;
+    if is_remark && name.contains(char::is_alphabetic) { name } else { title }
+}
+
+/// `[Letters from the coast]` → `Letters from the coast`.
+fn without_outer_brackets(title: &str) -> &str {
+    let inner = title.strip_prefix('[').and_then(|title| title.strip_suffix(']'));
+    inner.filter(|inner| !inner.contains(['[', ']'])).unwrap_or(title)
+}
+
 fn without_volume_tail(title: &str) -> &str {
     let numbered = title.rsplit_once(" #");
     let numbered = numbered.filter(|(_, number)| number.parse::<u16>().is_ok());
@@ -1668,14 +1724,15 @@ fn tidy_title(title: &str) -> String {
             title.replace_range(start..start + tag.len(), "");
         }
     }
-    let title = without_noise(without_responsibility(&title));
+    let title = without_outer_brackets(title.trim());
+    let title = without_noise(without_responsibility(title));
     let title = match title.rsplit_once(" - ") {
         Some((head, tail)) if tail.to_lowercase().ends_with("edition") => {
             head.to_string()
         }
         _ => title,
     };
-    let title = without_volume_tail(title.trim());
+    let title = without_edition_tail(without_volume_tail(title.trim()));
     let title = title.trim_end_matches([' ', ';', '/', ':', '=', ',', '-', '–']);
     let title = title.trim();
     let title = match title.rsplit_once(". ") {
@@ -2953,6 +3010,23 @@ mod tests {
         assert_eq!(tidy_title("La casa azul (Edición especial)"), "La casa azul");
         assert_eq!(tidy_title("Det stille hus [Norwegian text]"), "Det stille hus");
         assert_eq!(tidy_title("La casa (azul)"), "La casa (azul)");
+        for (title, expected) in [
+            ("Soil and Water, Third Edition", "Soil and Water"),
+            ("Soil and Water 12th Edition", "Soil and Water"),
+            ("Soil and Water: Revised and Updated Edition.", "Soil and Water"),
+            ("Soil and Water, 2nd ed.", "Soil and Water"),
+            ("Soil and Water, New International Edition", "Soil and Water"),
+            ("The Second Edition", "The Second Edition"),
+            ("Murder in the First Edition", "Murder in the First Edition"),
+            ("Tollander's Second Edition", "Tollander's Second Edition"),
+            ("A New Edition", "A New Edition"),
+            ("Uncle Ed", "Uncle Ed"),
+            ("Rock, Paper, Ed", "Rock, Paper, Ed"),
+            ("[Letters from the coast]", "Letters from the coast"),
+            ("[Letters] from [the coast]", "[Letters] from [the coast]"),
+        ] {
+            assert_eq!(tidy_title(title), expected);
+        }
     }
 
     #[test]

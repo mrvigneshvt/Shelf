@@ -1043,7 +1043,8 @@ const CJK_ROLE_SUFFIXES: [&str; 12] =
     ["主編", "編著", "编著", "編", "编", "著", "譯", "译", "繪", "绘", "圖", "图"];
 /// `and others` after a name.
 const CJK_OTHERS: [&str; 6] = ["[ほか]", " ほか", "ほか", " 他", " 等", " 외"];
-const AUTHOR_ROLES: [&str; 8] = [
+const AUTHOR_ROLES: [&str; 9] = [
+    "undifferentiated",
     "narrator",
     "illustrator",
     "translator",
@@ -1202,6 +1203,8 @@ fn inverted(name: &str) -> String {
     format!("{first} {last}")
 }
 
+const SHOUTED_SURNAME: usize = 5;
+
 pub type SpellingQuality = (Reverse<usize>, usize);
 
 pub fn spelling_quality(name: &str) -> SpellingQuality {
@@ -1216,6 +1219,26 @@ pub fn spelling_quality(name: &str) -> SpellingQuality {
     let accented =
         name.chars().filter(|c| c.is_alphabetic() && !c.is_ascii() || *c == '\'').count();
     (Reverse(flaws.count()), accented)
+}
+
+/// `Mira TOLLANDER` → `Mira Tollander`; short words like `APRN` may be a degree.
+fn with_quiet_surname(name: String) -> String {
+    let Some((given, last)) = name.rsplit_once(' ') else {
+        return name;
+    };
+    let is_written = |word: &str| {
+        let mut letters = word.chars();
+        letters.next().is_some_and(char::is_uppercase)
+            && letters.all(|letter| letter.is_lowercase() || ".-'".contains(letter))
+    };
+    let is_shouted = last.chars().count() >= SHOUTED_SURNAME
+        && last.chars().all(char::is_uppercase)
+        && !last.chars().all(|letter| "IVXLCDM".contains(letter))
+        && last.to_lowercase().contains(['a', 'e', 'i', 'o', 'u', 'y']);
+    if !is_shouted || !given.split(' ').all(is_written) {
+        return name;
+    }
+    format!("{given} {}", cased(last, true))
 }
 
 pub fn normalized_name(raw: &str) -> String {
@@ -1274,7 +1297,7 @@ pub fn normalized_name(raw: &str) -> String {
     }
     let uniform = total > 3 && (shouted == total || shouted == 0);
     if !uniform {
-        return name;
+        return with_quiet_surname(name);
     }
     let words: Vec<String> =
         name.split(' ').map(|word| cased(word, shouted == total)).collect();
@@ -4123,6 +4146,12 @@ mod tests {
             ("E. M. (Edith Martha) 189 Almedingen", "E. M. Almedingen"),
             ("MICHAEL A. LEBOWITZ", "Michael A. Lebowitz"),
             ("ellen queen", "Ellen Queen"),
+            ("Mira TOLLANDER", "Mira Tollander"),
+            ("Mira J. TOLLANDER", "Mira J. Tollander"),
+            ("Mira Tollander APRN", "Mira Tollander APRN"),
+            ("Mira XVIII", "Mira XVIII"),
+            ("Mira Tollander - undifferentiated", "Mira Tollander"),
+            ("Mira Tollander undifferentiated", "Mira Tollander"),
             ("Ana Momplet Chico;", "Ana Momplet Chico"),
             ("Hans-Werner et al. Bartsch", "Hans-Werner Bartsch"),
             ("\u{1b}p0\u{1b}sAsne Seierstad", "Asne Seierstad"),
