@@ -94,6 +94,7 @@ const shownValue = ({ field, value }) =>
 const textChange = (edit) => {
   const { old = '', value } = edit;
   if (!value) return element('p', {}, element('del', {}, old), ' is removed');
+  if (edit.field === 'deleted') return element('p', {}, element('del', {}, 'the whole book is deleted'));
   if (edit.field === 'merged_into') {
     const letter = edit.kind === 'author' ? 'a' : 'b';
     const link = element('a', { href: `/${letter}/${value}`, target: '_blank' }, `/${letter}/${value}`);
@@ -190,9 +191,10 @@ const following = (chosen) => {
   return shown[last + 1];
 };
 
-/** New books are taken or left as a whole. */
+/** New books are taken or left as a whole, those that have a page not. */
+const isWhole = ({ edit }) => edit.kind === 'new' && edit.id < 1000;
 const together = (change) =>
-  change.edit.kind === 'new'
+  isWhole(change)
     ? changes.filter(({ batch, edit }) => batch === change.batch && edit.kind === 'new' && edit.id === change.edit.id)
     : [change];
 
@@ -225,7 +227,7 @@ const rowOf = (change) => {
     element('div', { className: 'what' }, element('b', {}, titleOf(edit)), element('small', {}, details.filter(Boolean).join(' · '))),
     element('div', { className: 'change' }, IMAGES.includes(edit.field) ? imageChange(change) : textChange(edit), sourceOf(change), element('p', { className: 'flaw' }, change.flaw ?? '')),
   );
-  if (edit.kind !== 'new') {
+  if (!isWhole(change)) {
     row.append(
       element(
         'div',
@@ -245,11 +247,11 @@ const rowOf = (change) => {
 
 const cardOf = (group) => {
   const [{ about, note, editor, added, edit }] = group;
-  const title = edit.kind === 'new' ? group.find((change) => change.edit.field === 'title')?.edit.value : about?.name;
-  const by = edit.kind === 'new' ? group.find((change) => change.edit.field === 'author')?.edit.value : about?.by;
-  const name = about?.link && edit.kind !== 'new' ? element('a', { href: about.link, target: '_blank' }, title) : (title ?? 'New book');
+  const title = isWhole(group[0]) ? group.find((change) => change.edit.field === 'title')?.edit.value : about?.name;
+  const by = isWhole(group[0]) ? group.find((change) => change.edit.field === 'author')?.edit.value : about?.by;
+  const name = about?.link ? element('a', { href: about.link, target: '_blank' }, title) : (title ?? 'New book');
   const image = about?.image ? element('img', { src: about.image, alt: '', loading: 'lazy' }) : element('i');
-  const kind = { new: 'New book', author: 'Author', series: 'Series' }[edit.kind];
+  const kind = { new: isWhole(group[0]) ? 'New book' : 'Added by readers', author: 'Author', series: 'Series' }[edit.kind];
   const senders = new Set(changes.filter((change) => change.editor === editor));
   const head = element(
     'header',
@@ -264,7 +266,7 @@ const cardOf = (group) => {
     ),
   );
   const actions = element('div', { className: 'decide' });
-  if (group.length > 1 || edit.kind === 'new') {
+  if (group.length > 1 || isWhole(group[0])) {
     actions.append(button(`✓ Accept all ${group.length}`, () => settle(group, true), 'yes', 'Accept this card (Shift A)'));
     actions.append(button('✕', () => settle(group, false), 'no', 'Reject this card'));
   }
@@ -279,7 +281,7 @@ const cardOf = (group) => {
 };
 
 const keyOf = ({ batch, edit }) => {
-  if (edit.kind === 'new') return `new ${batch} ${edit.id}`;
+  if (edit.kind === 'new') return `new ${edit.id < 1000 ? batch : ''} ${edit.id}`;
   return `${edit.kind === 'edition' ? 'work' : edit.kind} ${edit.id}`;
 };
 
@@ -324,12 +326,12 @@ const show = (next) => {
 };
 
 const recentBox = element('details', { className: 'recent' });
-const recentRow = ({ batch, field, value, old, about }) => {
+const recentRow = ({ batch, index, kind, id, field, value, old, about }) => {
   const undo = button('Undo', async () => {
-    await decide({ undo: batch });
+    await decide({ revert: [{ batch, index }] });
     await load();
   }, 'quiet');
-  const link = about ? element('a', { href: about.link }, about.name) : '';
+  const link = about ? element('a', { href: about.link }, about.name) : `${kind} ${id}`;
   return element('li', {}, link, ` · ${field.replaceAll('_', ' ')}: ${(value || `removed ${old}`).slice(0, 90)} `, undo);
 };
 

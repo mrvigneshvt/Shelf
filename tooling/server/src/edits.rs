@@ -97,7 +97,10 @@ enum Decision {
     Take(Vec<Taken>),
     /// Rejects suggested changes.
     Drop(Vec<Choice>),
+    /// Takes a whole batch off the pages.
     Undo(String),
+    /// Takes single edits off the pages.
+    Revert(Vec<Choice>),
 }
 
 /// A change of a suggestion, by its place in it.
@@ -142,6 +145,7 @@ pub fn router() -> Router {
     Router::new()
         .route("/edits", post(submit))
         .route("/edits/page", get(current))
+        .route("/edits/history", get(history))
         .route("/edits/challenge", get(challenge))
         .route("/edits/queue", get(queue).post(decide))
         .layer(DefaultBodyLimit::max(MAX_BODY))
@@ -420,6 +424,33 @@ async fn current(
     answer(StatusCode::OK, body)
 }
 
+/// What was changed on a page, the latest first, for those with the key.
+async fn history(
+    Extension(site): Extension<Arc<Site>>,
+    Query(wanted): Query<Wanted>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(refusal) = check_key(&site, &headers) {
+        return refusal;
+    }
+    let kinds: &[&str] = match wanted.kind.as_str() {
+        WORK => &[WORK, EDITION, SERIES],
+        kind => &[kind],
+    };
+    let entries = log::entries(&site.directories.data.join(FILE)).into_iter().rev();
+    let entries = entries.filter(|Entry { edit, .. }| {
+        edit.id == wanted.id && kinds.contains(&edit.kind.as_str())
+    });
+    let changes: Vec<Value> = entries.map(|entry| indexed(&entry)).collect();
+    answer(StatusCode::OK, json!({ "changes": changes }))
+}
+
+fn indexed(entry: &Entry) -> Value {
+    let mut shown = json!(entry);
+    shown["index"] = json!(entry.index);
+    shown
+}
+
 /// What the editor needs to change a whole series.
 fn series(shelf: &Shelf, wanted: &Wanted) -> Option<Response> {
     let books = &shelf.books;
@@ -582,7 +613,7 @@ async fn queue(Extension(site): Extension<Arc<Site>>, headers: HeaderMap) -> Res
         let recent = log::entries(&data.join(FILE)).into_iter().rev().take(RECENT);
         let recent = recent.map(|entry| {
             let about = described(&entry.edit);
-            let mut shown = json!(entry);
+            let mut shown = indexed(&entry);
             shown["about"] = json!(about);
             shown
         });
@@ -620,18 +651,43 @@ async fn decided(site: &Arc<Site>, headers: &HeaderMap, body: &[u8]) -> Outcome 
         }
         Decision::Undo(batch) => {
             let file = data.join(FILE);
-            let entries = log::entries(&file);
-            let undone = entries.iter().filter(|entry| entry.batch == batch);
-            let targets = undone
-                .filter_map(|entry| target(&shelf, &entry.edit.kind, entry.edit.id));
-            let links: BTreeSet<String> =
-                targets.flat_map(|target| target.links()).collect();
+            let links = links_of(&shelf, &file, |entry| entry.batch == batch);
             let count = saved(log::undo(&file, &batch))?;
-            site.edits.added.notify_one();
-            tokio::spawn(purge(site.clone(), links.into_iter().collect()));
-            Ok(answer(StatusCode::OK, json!({ "undone": count })))
+            Ok(reverted(site, links, count))
+        }
+        Decision::Revert(chosen) => {
+            let file = data.join(FILE);
+            let is_chosen = |entry: &Entry| {
+                let mut chosen = chosen.iter();
+                chosen.any(|it| (&it.batch, it.index) == (&entry.batch, entry.index))
+            };
+            let links = links_of(&shelf, &file, is_chosen);
+            let places = chosen.iter().map(|it| (&*it.batch, it.index));
+            let count = saved(log::revert(&file, places))?;
+            Ok(reverted(site, links, count))
         }
     }
+}
+
+/// The pages that the chosen entries changed.
+fn links_of(
+    shelf: &Shelf,
+    file: &Path,
+    is_chosen: impl Fn(&Entry) -> bool,
+) -> BTreeSet<String> {
+    let entries = log::entries(file).into_iter().filter(is_chosen);
+    let links = entries.flat_map(|Entry { edit, .. }| {
+        let target = target(shelf, &edit.kind, edit.id);
+        let own = (edit.kind == NEW).then(|| format!("/n/{}", edit.id));
+        target.map(|target| target.links()).unwrap_or_default().into_iter().chain(own)
+    });
+    links.collect()
+}
+
+fn reverted(site: &Arc<Site>, links: BTreeSet<String>, count: usize) -> Response {
+    site.edits.added.notify_one();
+    tokio::spawn(purge(site.clone(), links.into_iter().collect()));
+    answer(StatusCode::OK, json!({ "undone": count }))
 }
 
 /// Takes what can be taken and says why the rest cannot. New books are taken as a whole.
@@ -671,7 +727,7 @@ async fn take(
         let is_broken = |edit: &Edit| {
             let mut edits = batch.edits.iter().enumerate();
             edits.any(|(at, other)| {
-                edit.kind == NEW
+                (edit.kind == NEW && edit.id < UNNUMBERED)
                     && (&*other.kind, other.id) == (NEW, edit.id)
                     && has_flaw(at)
             })

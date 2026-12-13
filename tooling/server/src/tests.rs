@@ -865,6 +865,42 @@ async fn new_books_have_a_page_with_their_cover_once_accepted() {
     assert_eq!(cover.header(header::CONTENT_TYPE), "image/avif");
     assert!(test.page("/s?q=harbour").await.contains("/n/1001"));
     assert_eq!(test.get("/n/1002").await.status, StatusCode::NOT_FOUND);
+
+    let deleted =
+        json!([{ "kind": "new", "id": 1001, "field": "deleted", "value": "yes" }]);
+    assert_eq!(test.edit("", deleted.clone()).await.1["waiting"], true);
+    assert_eq!(test.get("/n/1001").await.status, StatusCode::OK, "only suggested");
+    let (status, answer) = test.edit(EDIT_KEY, deleted).await;
+    assert_eq!(status, 200, "{answer}");
+    test.reloaded().await;
+    assert_eq!(test.get("/n/1001").await.status, StatusCode::NOT_FOUND);
+    assert!(!test.page("/s?q=harbour").await.contains("/n/1001"));
+    let revert = json!({ "revert": [{ "batch": answer["batch"], "index": 0 }] });
+    assert_eq!(test.decide(revert).await.1["undone"], 1);
+    assert!(test.page("/n/1001").await.contains("The Harbour"), "back again");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn single_changes_of_a_batch_can_be_undone() {
+    let test = Test::with_key();
+    let edits = json!([
+        change("main_character", "", "Emil Falk"),
+        change("main_character", "", "Olaf Dahl"),
+    ]);
+    assert_eq!(test.edit(EDIT_KEY, edits).await.0, 200);
+    test.reloaded().await;
+    let address = "/edits/history?kind=work&id=12";
+    let closed = test.editing("", address, None).await;
+    assert_eq!(closed.status, StatusCode::FORBIDDEN);
+    let history = test.editing(EDIT_KEY, address, None).await;
+    let history: Value = serde_json::from_str(&history.text).unwrap();
+    let latest = &history["changes"][0];
+    assert_eq!((&latest["value"], &latest["index"]), (&json!("Olaf Dahl"), &json!(1)));
+
+    let place = json!({ "batch": latest["batch"], "index": latest["index"] });
+    assert_eq!(test.decide(json!({ "revert": [place] })).await.1["undone"], 1);
+    let page = test.page("/b/12/en").await;
+    assert!(page.contains("Emil Falk") && !page.contains("Olaf Dahl"));
 }
 
 #[tokio::test]

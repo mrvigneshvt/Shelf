@@ -30,6 +30,8 @@ enum Shape {
     Format,
     /// The number of another book or author.
     Number,
+    /// Only `yes`.
+    Yes,
     /// The name of an image that was uploaded before, or `none`.
     Image,
 }
@@ -72,7 +74,7 @@ const fn rule(
     Rule { kind, field, shape, detail, single }
 }
 
-const RULES: [Rule; 69] = [
+const RULES: [Rule; 70] = [
     rule("work", "title", Shape::Title, Detail::None, true),
     rule("work", "author", Shape::Name, Detail::Author, false),
     rule("work", "summary", Shape::Text, Detail::None, true),
@@ -142,6 +144,7 @@ const RULES: [Rule; 69] = [
     rule("new", "translator", Shape::Name, Detail::Language, false),
     rule("new", "original_title", Shape::Title, Detail::None, true),
     rule("new", "tag", Shape::Name, Detail::None, false),
+    rule("new", DELETED, Shape::Yes, Detail::None, true),
 ];
 /// Fields of the catalogue with a value for every language.
 const WRITTEN: [&str; 5] = ["title", "summary", "cover", "name", "bio"];
@@ -153,6 +156,8 @@ pub const NEW: &str = "new";
 pub const SERIES: &str = "series";
 /// One printing of a book, by its ISBN.
 pub const EDITION: &str = "edition";
+/// Takes a book that readers added away again.
+pub const DELETED: &str = "deleted";
 /// Says that this is the same as another book or author, which stays.
 pub const MERGED: &str = "merged_into";
 /// In place of an image: the one there is wrong.
@@ -268,6 +273,7 @@ impl Edit {
             Shape::Isbn => isbn_key(&self.value).is_some(),
             Shape::Format => FORMATS.contains(&self.value.as_str()),
             Shape::Number => number(&self.value).is_some(),
+            Shape::Yes => self.value == "yes",
             Shape::Image => is_image(&self.value) || self.value == NO_IMAGE,
         };
         if !is_value {
@@ -307,8 +313,8 @@ impl Edit {
 
     /// Whether visitors have to say where they know it from.
     pub fn needs_source(&self) -> bool {
-        let is_own_text =
-            ["summary", "cover", "photo", MERGED, OTHER].contains(&self.field.as_str());
+        let is_own_text = ["summary", "cover", "photo", MERGED, DELETED, OTHER]
+            .contains(&self.field.as_str());
         !is_own_text && !self.value.is_empty()
     }
 

@@ -1544,7 +1544,7 @@
     "id": {
      "type": "integer",
      "minimum": 0,
-     "description": "Any number below 1000, the same for all fields of one new book"
+     "description": "For a new book any number below 1000, the same for all its fields. For one that was added before the number in its address"
     },
     "field": {
      "enum": [
@@ -1560,7 +1560,8 @@
       "series",
       "translator",
       "original_title",
-      "tag"
+      "tag",
+      "deleted"
      ]
     },
     "value": {
@@ -1856,6 +1857,24 @@
        }
       },
       "x-single": false
+     }
+    },
+    {
+     "if": {
+      "properties": {
+       "field": {
+        "const": "deleted"
+       }
+      }
+     },
+     "then": {
+      "properties": {
+       "value": {
+        "title": "Delete this book",
+        "const": "yes"
+       }
+      },
+      "x-single": true
      }
     }
    ]

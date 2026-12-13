@@ -19,7 +19,7 @@ const FIRST = {
 const NEEDED = ['title', 'author', 'language'];
 const WRITTEN = ['title', 'summary', 'cover', 'name', 'bio', 'series'];
 const NO_IMAGE = 'none';
-const HIDDEN = ['merged_into'];
+const HIDDEN = ['merged_into', 'deleted'];
 const BATCH = 50;
 
 const main = document.querySelector('#edit');
@@ -386,6 +386,58 @@ const editionChanges = (section, id, source) =>
     return changed.map((edit) => [card, edit]);
   });
 
+/** For reviewers: what was changed on this page, each with a way back. */
+const historyBox = async ({ kind, id }) => {
+  const { changes } = await ask(`/edits/history?kind=${kind}&id=${id}`);
+  if (!changes.length) return undefined;
+  const list = element('ul', { className: 'history' });
+  const box = element('details', { className: 'field' }, element('summary', {}, `Changes made here (${changes.length})`), list);
+  const undo = async (chosen) => {
+    await ask('/edits/queue', JSON.stringify({ revert: chosen.map(({ batch, index }) => ({ batch, index })) }));
+    setTimeout(show, 1500);
+  };
+  for (const change of changes) {
+    const { field, value, old, edition, added, language } = change;
+    const what = [field.replaceAll('_', ' '), edition, languageName(language)].filter(Boolean).join(' · ');
+    const row = element('li', {}, element('b', {}, what), `: ${(value || `removed ${old}`).slice(0, 120)} `);
+    const again = button('Undo', async () => {
+      again.disabled = true;
+      again.textContent = 'Undoing…';
+      await undo([change]);
+    }, 'quiet');
+    row.append(element('small', {}, new Date(added * 1000).toLocaleDateString()), ' ', again);
+    list.append(row);
+  }
+  if (changes.length > 1) {
+    box.append(button(`Undo all ${changes.length}`, async () => {
+      if (confirm('Undo everything that was changed on this page?')) await undo(changes);
+    }, 'quiet'));
+  }
+  return box;
+};
+
+/** Takes a book that readers added away, or asks for that. */
+const deleteBox = (target) => {
+  const status = element('p', { className: 'flaw' });
+  const go = button(key ? 'Delete this book' : 'Suggest deleting this book', async () => {
+    if (!confirm(key ? `Delete “${target.name}”?` : `Should “${target.name}” be deleted?`)) return;
+    go.disabled = true;
+    status.textContent = 'Sending…';
+    try {
+      await sendBatch([{ kind: 'new', id: target.id, field: 'deleted', value: 'yes' }]);
+      main.replaceChildren(
+        element('h1', {}, key ? 'Deleted' : 'Thank you'),
+        element('p', {}, key ? `“${target.name}” is gone. ` : 'Someone checks this soon.'),
+        element('p', { className: 'actions' }, button('Edit something else', () => open(''))),
+      );
+    } catch (error) {
+      status.textContent = error.message;
+      go.disabled = false;
+    }
+  });
+  return element('section', { className: 'field' }, element('h3', {}, 'Does this book not belong here?'), go, status);
+};
+
 /** Says that this book or author is another one that stays. */
 const mergeBox = (target) => {
   const kind = target.kind;
@@ -441,6 +493,7 @@ const editPage = async (page) => {
   const fields = fieldset(kind, target.values, target.image);
   const editions = kind === 'work' ? editionList(target.editions) : undefined;
   const merge = kind === 'new' ? undefined : mergeBox(target);
+  const history = key ? await historyBox(target) : undefined;
   const choice = element('select', {}, ...target.languages.map((code) =>
     element('option', { value: code, selected: code === target.language }, languageName(code)),
   ));
@@ -452,6 +505,8 @@ const editPage = async (page) => {
     fields,
     ...(editions ? [editions] : []),
     ...(merge ? [merge] : []),
+    ...(kind === 'new' ? [deleteBox(target)] : []),
+    ...(history ? [history] : []),
     ending((source, note, status) => {
       const found = collected(fields, target, source);
       if (editions) found.push(...editionChanges(editions, target.id, source));

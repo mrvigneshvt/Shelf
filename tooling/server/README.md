@@ -56,7 +56,9 @@ opens a page, `#new=` a new book, `#many=` a table or JSON with many changes. Ch
 
 Without the key a change is a suggestion: it waits in a queue nobody else sees. `/review`
 lists the queue by book for those with the key, who accept, amend or reject each change, all
-of a book, all of a sender or everything, and undo what they accepted. With the key changes are on the pages a second
+of a book, all of a sender or everything, and undo what they accepted. With the key the editor
+also lists what was changed on a page, each change with its own undo, and deletes books that
+readers added. Nothing is lost: the log keeps it, and undoing the deletion brings a book back. With the key changes are on the pages a second
 later. `<data>/edits.key` holds the SHA-256 of the key. Opening `/review#key=<key>` once
 keeps the key in that browser; what follows `#` never reaches a log.
 

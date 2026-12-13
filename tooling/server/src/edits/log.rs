@@ -2,8 +2,8 @@ use super::{
     guard::{hex, random_bytes},
     page::normalized,
     rules::{
-        AUTHOR, Check, EDITION, Edit, MAX_EDITS, MERGED, NEW, OTHER, SERIES, WORK,
-        is_single,
+        AUTHOR, Check, DELETED, EDITION, Edit, MAX_EDITS, MERGED, NEW, OTHER, SERIES,
+        WORK, is_single,
     },
 };
 use crate::shelf::now;
@@ -26,11 +26,15 @@ pub struct Entry {
     added: u64,
     #[serde(flatten)]
     pub edit: Edit,
+    /// Its place in the batch.
+    #[serde(skip)]
+    pub index: usize,
 }
 
 impl Entry {
     pub fn new(batch: &str, editor: &str, edit: Edit) -> Entry {
-        Entry { batch: batch.into(), editor: editor.into(), added: now(), edit }
+        let (batch, editor) = (batch.into(), editor.into());
+        Entry { batch, editor, added: now(), edit, index: 0 }
     }
 }
 
@@ -72,21 +76,31 @@ fn lines(file: &Path) -> Vec<Value> {
     lines.filter_map(|line| serde_json::from_str(&line).ok()).collect()
 }
 
-/// The names under `key` and the other lines.
-fn without(lines: Vec<Value>, key: &str) -> (HashSet<String>, Vec<Value>) {
-    let (marks, others): (Vec<Value>, Vec<Value>) =
-        lines.into_iter().partition(|line| line.get(key).is_some());
-    let names = marks.iter().filter_map(|mark| mark[key].as_str());
-    (names.map(str::to_string).collect(), others)
-}
-
-/// The entries that were not undone.
+/// The entries that were not undone, as a batch or one by one.
 pub fn entries(file: &Path) -> Vec<Entry> {
-    let (undone, added) = without(lines(file), "undo");
-    let added = added.into_iter().filter_map(|line| serde_json::from_value(line).ok());
-    let is_kept =
-        |entry: &Entry| !undone.contains(&entry.batch) && !undone.contains(&entry.editor);
-    added.filter(is_kept).collect()
+    let mut found: Vec<Entry> = Vec::new();
+    let mut undone: HashSet<(String, Option<usize>)> = HashSet::new();
+    let mut counts: HashMap<String, usize> = HashMap::new();
+    for line in lines(file) {
+        if let Some(name) = line.get("undo").and_then(Value::as_str) {
+            let places = line["places"].as_array().map(|places| {
+                places.iter().filter_map(|at| Some(Some(at.as_u64()? as usize))).collect()
+            });
+            let places: Vec<Option<usize>> = places.unwrap_or_else(|| vec![None]);
+            undone.extend(places.into_iter().map(|place| (name.to_string(), place)));
+        } else if let Ok(mut entry) = serde_json::from_value::<Entry>(line) {
+            let count = counts.entry(entry.batch.clone()).or_default();
+            entry.index = *count;
+            *count += 1;
+            found.push(entry);
+        }
+    }
+    found.retain(|entry| {
+        let batch = |place| undone.contains(&(entry.batch.clone(), place));
+        let is_editor = undone.contains(&(entry.editor.clone(), None));
+        !is_editor && !batch(None) && !batch(Some(entry.index))
+    });
+    found
 }
 
 /// The suggestions nobody decided on yet, without the edits that are decided.
@@ -127,11 +141,29 @@ pub fn decide<'a>(
     file: &Path,
     chosen: impl Iterator<Item = (&'a str, usize)>,
 ) -> io::Result<()> {
+    mark(file, "decided", chosen)
+}
+
+/// Takes single edits off the pages. The log keeps them.
+pub fn revert<'a>(
+    file: &Path,
+    chosen: impl Iterator<Item = (&'a str, usize)>,
+) -> io::Result<usize> {
+    let before = entries(file).len();
+    mark(file, "undo", chosen)?;
+    Ok(before - entries(file).len())
+}
+
+fn mark<'a>(
+    file: &Path,
+    name: &str,
+    chosen: impl Iterator<Item = (&'a str, usize)>,
+) -> io::Result<()> {
     let mut places: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
     chosen.for_each(|(batch, at)| places.entry(batch).or_default().push(at));
-    let marks = places.iter().map(
-        |(batch, places)| json!({ "decided": batch, "places": places, "added": now() }),
-    );
+    let marks = places
+        .iter()
+        .map(|(batch, places)| json!({ name: batch, "places": places, "added": now() }));
     let marks: Vec<Value> = marks.collect();
     if marks.is_empty() { Ok(()) } else { append(file, &marks) }
 }
@@ -188,6 +220,10 @@ impl Changes {
         let mut changes = Changes::default();
         for edit in edits.filter(|edit| edit.field != OTHER) {
             let place = place(&edit);
+            if edit.field == DELETED {
+                changes.added.remove(&place.0);
+                continue;
+            }
             let old = normalized(&edit.old);
             let is_single = is_single(&edit.kind, &edit.field);
             let added = changes.added.entry(place.0.clone()).or_default();
