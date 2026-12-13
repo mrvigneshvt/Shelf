@@ -5,7 +5,6 @@ use serde::{Deserialize, Serialize};
 use std::ops::RangeInclusive;
 
 pub const MAX_EDITS: usize = 50;
-pub const MAX_SOURCES: usize = 10;
 const MAX_NAME: usize = 100;
 const MAX_TITLE: usize = 300;
 const MAX_WORDS: usize = 12;

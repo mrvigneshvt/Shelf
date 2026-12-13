@@ -776,6 +776,41 @@ async fn editions_credits_series_and_duplicates_can_be_edited() {
     assert!(!test.page("/s?q=foundation").await.contains("/b/13/"));
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn editions_move_to_the_book_they_belong_to() {
+    let test = Test::with_key();
+    let isbn = "9780747532699";
+    let edition = |id: u32, field: &str, old: &str, value: &str| {
+        json!({ "kind": "edition", "id": id, "edition": isbn, "field": field, "old": old,
+            "value": value, "source": "https://library.example.com/1" })
+    };
+    let added = edition(12, "publisher", "", "Harbour Press");
+    let (status, answer) = test.edit("", json!([added])).await;
+    assert_eq!(status, 422);
+    assert!(answer.to_string().contains("remove it there first"), "{answer}");
+
+    let removed = edition(10, "isbn", isbn, "");
+    let mut edits = vec![added, removed];
+    for source in 0..11 {
+        let mut tag = change("tag", "", &format!("Genre {source}"));
+        tag["source"] = json!(format!("https://library.example.com/{source}"));
+        edits.push(tag);
+    }
+    let (status, answer) = test.edit("", json!(edits)).await;
+    assert_eq!(status, 200, "one batch with many sources: {answer}");
+    let batch = test.queue().await["waiting"][0]["batch"].clone();
+    let take =
+        |index: usize| json!({ "batch": batch, "index": index, "edit": edits[index] });
+    let (_, answer) = test.decide(json!({ "take": [take(0)] })).await;
+    assert!(answer["errors"].to_string().contains("remove it there first"), "{answer}");
+    let (_, answer) = test.decide(json!({ "take": [take(0), take(1)] })).await;
+    assert_eq!(answer["taken"], 2, "{answer}");
+    assert!(test.page("/b/12/en").await.contains(isbn));
+    for page in ["/b/10/en", "/b/10/de"] {
+        assert!(!test.page(page).await.contains(&format!("<td class=muted>{isbn}")));
+    }
+}
+
 fn png() -> Vec<u8> {
     let image = image::RgbImage::from_fn(300, 450, |x, y| {
         image::Rgb([(x * 7 % 256) as u8, (y * 5 % 256) as u8, (x * y % 256) as u8])

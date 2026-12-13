@@ -23,14 +23,13 @@ use log::{Entry, Suggestion, random_hex};
 use page::{Page, Reader, Source, normalized};
 pub use rules::{AUTHOR, EDITION, Edit, NEW, NO_IMAGE, ROLES, SERIES, WORK};
 use rules::{
-    Check, MAX_EDITS, MAX_SOURCES, MERGED, NEEDED, OTHER, fields, is_image, is_single,
-    is_written,
+    Check, MAX_EDITS, MERGED, NEEDED, OTHER, fields, is_image, is_single, is_written,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     env, fs, io,
     path::{Path, PathBuf},
     sync::Arc,
@@ -406,7 +405,7 @@ async fn current(
         false => target.languages.first().cloned().unwrap_or_default(),
     };
     let values = values(&shelf, &target, &language, "");
-    let editions = editions(&shelf, &target);
+    let editions = editions(&shelf, &target, &language);
     let body = json!({
         "kind": target.kind,
         "id": target.id,
@@ -443,13 +442,14 @@ fn series(shelf: &Shelf, wanted: &Wanted) -> Option<Response> {
     Some(answer(StatusCode::OK, body))
 }
 
-/// The editions of a book that have an ISBN, as edits that would set their values.
-fn editions(shelf: &Shelf, target: &Target) -> Vec<Value> {
+/// The editions a page lists that have an ISBN, as edits that would set their values.
+fn editions(shelf: &Shelf, target: &Target, language: &str) -> Vec<Value> {
     if target.kind != WORK {
         return Vec::new();
     }
     let group = shelf.books.group(target.id).expect("target is known");
-    let details = shelf.details(shelf.books.shown(group, None)).0;
+    let language = shelf.books.language(language);
+    let details = shelf.details(shelf.books.shown(group, language)).0;
     let printings = shelf.printings(target.id, &details).into_iter();
     let printings = printings.filter(|printing| !printing.isbn.is_empty());
     let shown = printings.map(|printing| {
@@ -642,6 +642,8 @@ async fn take(
     taken: Vec<Taken>,
 ) -> Outcome {
     let waiting = log::waiting(file);
+    let edits = taken.iter().map(|one| one.edit.clone());
+    let freed = freed_isbns(&site.directories.data, edits);
     let mut batches: BTreeMap<String, Vec<Taken>> = BTreeMap::new();
     let mut errors = Vec::new();
     let refusal = |place: &Choice, message: &str| json!({ "batch": place.batch, "index": place.index, "message": message });
@@ -664,7 +666,7 @@ async fn take(
             .collect();
         let edits = taken.into_iter().map(|one| one.edit).collect();
         let mut batch = Batch { edits, note: String::new() };
-        let flaws = flaws(site, shelf, &mut batch, true);
+        let flaws = flaws(site, shelf, &mut batch, &freed, true);
         let has_flaw = |at: usize| flaws.iter().any(|(index, _)| *index == at);
         let is_broken = |edit: &Edit| {
             let mut edits = batch.edits.iter().enumerate();
@@ -879,9 +881,7 @@ fn values(shelf: &Shelf, target: &Target, language: &str, isbn: &str) -> Vec<Edi
         return known.into_iter().filter(|edit| !edit.value.is_empty()).collect();
     }
     if !isbn.is_empty() {
-        let group = books.group(target.id).expect("target is known");
-        let details = shelf.details(books.shown(group, None)).0;
-        let printings = shelf.printings(target.id, &details);
+        let printings = shelf.all_printings(target.id);
         let printing = printings.iter().find(|printing| printing.isbn == isbn);
         let known = printing.into_iter().flat_map(|printing| printing.fields());
         let own = printing.map(|printing| ("isbn", printing.isbn.as_str()));
@@ -990,17 +990,18 @@ fn check_batch(
     batch: &mut Batch,
     is_trusted: bool,
 ) -> Result<(), Response> {
-    let sources: BTreeSet<&str> =
-        batch.edits.iter().map(|edit| edit.source.as_str()).collect();
     let is_small = (1..=MAX_EDITS).contains(&batch.edits.len());
-    if !is_small || sources.len() > MAX_SOURCES || batch.note.chars().count() > MAX_NOTE {
+    if !is_small || batch.note.chars().count() > MAX_NOTE {
         let reason = format!(
-            "A batch has 1 to {MAX_EDITS} changes, up to {MAX_SOURCES} sources and a \
-             note of up to {MAX_NOTE} letters."
+            "A batch has 1 to {MAX_EDITS} changes and a note of up to {MAX_NOTE} letters."
         );
         return Err(refused((StatusCode::BAD_REQUEST, reason)));
     }
-    let flaws = flaws(site, shelf, batch, is_trusted).into_iter();
+    let data = &site.directories.data;
+    let waiting = log::waiting(&data.join(QUEUE)).into_iter();
+    let waiting = waiting.flat_map(|suggestion| suggestion.edits);
+    let freed = freed_isbns(data, waiting.chain(batch.edits.iter().cloned()));
+    let flaws = flaws(site, shelf, batch, &freed, is_trusted).into_iter();
     let errors =
         flaws.map(|(index, message)| json!({ "index": index, "message": message }));
     let errors: Vec<Value> = errors.collect();
@@ -1012,11 +1013,21 @@ fn check_batch(
     }
 }
 
+/// The ISBNs that edits took or take off a book, so that another can have them.
+fn freed_isbns(data: &Path, edits: impl Iterator<Item = Edit>) -> HashSet<String> {
+    let done = log::entries(&data.join(FILE)).into_iter().map(|entry| entry.edit);
+    let removals = done.chain(edits).filter(|edit| {
+        (&*edit.kind, &*edit.field, &*edit.value) == (EDITION, "isbn", "")
+    });
+    removals.map(|edit| edit.edition).collect()
+}
+
 /// What is wrong with which edits. Old ids become new ones.
 fn flaws(
     site: &Site,
     shelf: &Shelf,
     batch: &mut Batch,
+    freed: &HashSet<String>,
     is_trusted: bool,
 ) -> Vec<(usize, &'static str)> {
     let mut found = Vec::new();
@@ -1037,7 +1048,7 @@ fn flaws(
             _ if !is_trusted && edit.needs_source() && edit.source.is_empty() => {
                 Some("please say where this can be read")
             }
-            Some(target) => pointless(shelf, edit, target),
+            Some(target) => pointless(shelf, edit, target, freed),
         };
         found.extend(flaw.map(|flaw| (index, flaw)));
         edit.id = target.map_or(edit.id, |target| target.id);
@@ -1075,7 +1086,12 @@ fn new_book_flaw(shelf: &Shelf, batch: &[Edit], edit: &Edit) -> Option<&'static 
     is_known.then_some("this book is in the catalogue already, please edit it there")
 }
 
-fn pointless(shelf: &Shelf, edit: &Edit, target: &Target) -> Option<&'static str> {
+fn pointless(
+    shelf: &Shelf,
+    edit: &Edit,
+    target: &Target,
+    freed: &HashSet<String>,
+) -> Option<&'static str> {
     if edit.field == OTHER {
         return None;
     }
@@ -1090,10 +1106,16 @@ fn pointless(shelf: &Shelf, edit: &Edit, target: &Target) -> Option<&'static str
         return is_wrong.then_some("choose another book or author that stays");
     }
     if edit.kind == EDITION {
-        return pointless_edition(shelf, edit, target);
+        return pointless_edition(shelf, edit, target, freed);
     }
     let same = |one: &str, other: &str| normalized(one) == normalized(other);
-    let known = values(shelf, target, &edit.language, "");
+    let known = match edit.language.is_empty() {
+        true => {
+            let languages = target.languages.iter();
+            languages.flat_map(|code| values(shelf, target, code, "")).collect()
+        }
+        false => values(shelf, target, &edit.language, ""),
+    };
     let mut known = known.iter().filter(|known| known.field == edit.field);
     let has_old = known.clone().any(|known| same(&known.value, &edit.old));
     if !edit.old.is_empty() && !has_old {
@@ -1114,12 +1136,14 @@ fn pointless_edition(
     shelf: &Shelf,
     edit: &Edit,
     target: &Target,
+    freed: &HashSet<String>,
 ) -> Option<&'static str> {
     let known = values(shelf, target, "", &edit.edition);
     let elsewhere = isbn_key(&edit.edition).and_then(|key| shelf.books.isbn(key));
     let elsewhere = elsewhere.map(|number| shelf.id(shelf.books.edition(number)));
-    if known.is_empty() && elsewhere.is_some_and(|book| book != target.id) {
-        return Some("another book has this ISBN");
+    let is_elsewhere = elsewhere.is_some_and(|book| book != target.id);
+    if known.is_empty() && is_elsewhere && !freed.contains(&edit.edition) {
+        return Some("another book has this ISBN, remove it there first");
     }
     if edit.field == "isbn" {
         let is_removal = edit.value.is_empty() && edit.old == edit.edition;

@@ -1,7 +1,7 @@
 use crate::edits::{AUTHOR, Changes, EDITION, Edit, NO_IMAGE, SERIES, WORK};
 use bookinfo::offline::{
     Library,
-    books::{Card, Details, Edition, Person},
+    books::{self, Card, Details, Edition, Person},
     languages::english_name,
     library::{Series, is_open_library},
     names::formats,
@@ -252,25 +252,31 @@ impl Shelf {
         editions
     }
 
-    /// The editions of a book in the catalogue, then those that were added.
+    /// The editions a page of a book lists, then those that were added.
     pub fn printings(&self, id: u32, details: &Details) -> Vec<Printing> {
-        let known = details.printings().filter(|known| {
-            known.isbn.is_empty() || !self.changes.removes_edition(id, known.isbn)
+        self.edited_printings(id, details.printings().map(Printing::from).collect())
+    }
+
+    /// The editions on the pages of a book in all languages.
+    pub fn all_printings(&self, id: u32) -> Vec<Printing> {
+        let group = self.books.group(id);
+        let members = group.map(|group| self.books.members(group)).unwrap_or_default();
+        let mut printings: Vec<Printing> = Vec::new();
+        for &member in members {
+            let details = self.books.details(member);
+            for printing in details.printings().map(Printing::from) {
+                if !printings.iter().any(|known| known.isbn == printing.isbn) {
+                    printings.push(printing);
+                }
+            }
+        }
+        self.edited_printings(id, printings)
+    }
+
+    fn edited_printings(&self, id: u32, mut printings: Vec<Printing>) -> Vec<Printing> {
+        printings.retain(|known| {
+            known.isbn.is_empty() || !self.changes.removes_edition(id, &known.isbn)
         });
-        let mut printings: Vec<Printing> = known
-            .map(|known| Printing {
-                isbn: known.isbn.to_string(),
-                year: match known.year {
-                    0 => String::new(),
-                    year => year.to_string(),
-                },
-                publisher: known.publisher.to_string(),
-                format: formats(known.formats).collect::<Vec<_>>().join(", "),
-                language: known.language.to_string(),
-                price: known.price.to_string(),
-                ..Printing::default()
-            })
-            .collect();
         for edit in self.changes.about(EDITION, id) {
             let place = printings.iter().position(|known| known.isbn == edit.edition);
             let place = place.unwrap_or_else(|| {
@@ -283,6 +289,23 @@ impl Shelf {
             }
         }
         printings
+    }
+}
+
+impl From<books::Printing<'_>> for Printing {
+    fn from(known: books::Printing) -> Printing {
+        Printing {
+            isbn: known.isbn.to_string(),
+            year: match known.year {
+                0 => String::new(),
+                year => year.to_string(),
+            },
+            publisher: known.publisher.to_string(),
+            format: formats(known.formats).collect::<Vec<_>>().join(", "),
+            language: known.language.to_string(),
+            price: known.price.to_string(),
+            ..Printing::default()
+        }
     }
 }
 
