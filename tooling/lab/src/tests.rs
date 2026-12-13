@@ -2,7 +2,8 @@ use crate::db::{Db, Fact};
 use crate::parse::Raw;
 use crate::research::{
     Context, award_stem, known, lead, map_label, merge, missing_languages, normalize,
-    plain, plan, resolve, single_values, slug, summary_lead, title_key, unknown_labels,
+    plain, plan, resolve, series_summary, single_values, slug, summary_lead, title_key,
+    unknown_labels,
 };
 use crate::web::{fetchable, matching_links, robots};
 use serde_json::{Value, json};
@@ -125,6 +126,35 @@ fn asks_only_for_missing_description_languages() {
     assert_eq!(missing, ["fr", "es", "it", "nl", "pt", "pl"]);
     let author = context("author", json!({"bio": ""}));
     assert_eq!(missing_languages(&author).len(), 8);
+}
+
+#[test]
+fn later_volumes_without_a_description_say_how_their_series_begins() {
+    let premise = "Mia findet im Garten eine Tür, die niemand sonst sieht.";
+    let volume = |position: i64, text: Option<&str>| {
+        let description = text.map(|text| json!({"language": "de", "text": text}));
+        json!({
+            "title": "Die dritte Tür",
+            "authors": [{"name": "Anna Berg"}],
+            "series": {"position": position},
+            "description": description,
+        })
+    };
+    let series = json!({"name": "Gartentore"});
+    let first = json!({
+        "title": "Die erste Tür",
+        "description": {"language": "de", "text": premise},
+    });
+    let summary = |work: &Value| series_summary("de", work, &series, &first);
+
+    let text = summary(&volume(3, None)).unwrap();
+    let opening = "Band 3 der Reihe „Gartentore“ von Anna Berg. Sie beginnt mit \
+                   „Die erste Tür“:";
+    assert_eq!(text, format!("{opening} {premise}"));
+    assert_eq!(summary(&volume(3, Some(&text))), Some(text), "kept on the next visit");
+    assert_eq!(summary(&volume(3, Some("Eine eigene Beschreibung."))), None);
+    assert_eq!(summary(&volume(1, None)), None);
+    assert_eq!(series_summary("en", &volume(3, None), &series, &first), None);
 }
 
 #[test]

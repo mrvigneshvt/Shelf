@@ -6,8 +6,10 @@ use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 
 mod facts;
+mod series;
 
 pub use facts::*;
+pub use series::series_summary;
 
 pub const SHELF: &str = "https://shlf.bid";
 pub const VERSION: i64 = 8;
@@ -673,7 +675,15 @@ pub async fn research(
         .into_iter()
         .filter(|fact| !known(&context, fact) && !in_wikidata(fact))
         .collect();
-    facts.extend(wikipedia_texts(web, &context).await);
+    let summaries = wikipedia_texts(web, &context).await;
+    let mut volume = match target.kind.as_str() {
+        "work" => series::series_summaries(db, web, &context, target).await,
+        _ => Vec::new(),
+    };
+    let has = |language: &str| summaries.iter().any(|fact| fact.language == language);
+    volume.retain(|fact| !has(&fact.language));
+    facts.extend(summaries);
+    facts.extend(volume);
     facts.extend(missing_works(db, web, &context).await);
     let run = Run {
         sources: visits.len(),

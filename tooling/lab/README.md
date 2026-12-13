@@ -13,8 +13,11 @@ What it does:
   site search), parses them into facts and keeps a fact only when a crawled site gave it
   and neither the catalogue nor Wikidata already has it. Facts two sites agree on are
   marked confirmed.
-- Maps free-text labels to catalogue tags and writes short descriptions in missing
-  languages with a small language model (the `claude` CLI, `LAB_CLAUDE`).
+- Maps free-text labels to catalogue tags by rules and takes summaries in missing
+  languages from Wikipedia.
+- Describes later volumes of a series that have no text of their own by their place in it
+  and what the first volume is about, and queues the other volumes. Texts of book sites
+  are never copied.
 - Loads a weekly Wikidata extract from QLever into `wd` tables (claims, labels and short
   descriptions); the export adds those values directly instead of storing them as
   crawled facts, and short descriptions fill descriptions and bios in other languages.
@@ -34,7 +37,7 @@ fetch is blocked or too thin. Sources the catalogue already imports from dumps (
 Library, Wikipedia, national libraries, VIAF, ISNI, Gutenberg, Google Books, Amazon) are
 never crawled.
 
-Settings: `LAB_DB`, `LAB_EXPORT`, `LAB_PARALLEL` (2), `LAB_PAUSE` (2 s), `LAB_CLAUDE`,
+Settings: `LAB_DB`, `LAB_EXPORT`, `LAB_PARALLEL` (2), `LAB_PAUSE` (2 s),
 `LAB_BROWSER`, `LAB_PROFILE`. Tests need no network, browser or model.
 
 Missing works of an author are listed only when Wikidata has both an English Wikipedia
