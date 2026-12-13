@@ -5,6 +5,7 @@ use crate::{
     shelf::{is_open_library, isbn10, isbn13},
 };
 use axum::{
+    body::Bytes,
     http::{StatusCode, header},
     response::{IntoResponse, Response},
 };
@@ -14,13 +15,17 @@ use reqwest::{Client, redirect};
 use rgb::FromSlice;
 use sha2::{Digest, Sha256};
 use std::{
+    collections::HashMap,
     fs,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, Mutex},
     time::Duration,
 };
 use tokio::{
-    sync::{Semaphore, oneshot},
+    sync::{
+        OnceCell, Semaphore,
+        mpsc::{Receiver, Sender, channel},
+    },
     task::{JoinSet, spawn_blocking},
     time::sleep,
 };
@@ -33,8 +38,9 @@ const MISSING_FOR: Duration = DAY.saturating_mul(30);
 const UNAVAILABLE_FOR: Duration = Duration::from_secs(900);
 const TIMEOUT: Duration = Duration::from_secs(6);
 const HEAD_START: Duration = Duration::from_millis(400);
-const DOWNLOADS: usize = 32;
-const ENCODERS: usize = 2;
+const COVERS_AT_ONCE: usize = 128;
+const ENCODERS: usize = 3;
+const MAX_WAITING_SIZES: usize = 128;
 const MAX_REDIRECTS: usize = 5;
 const DOWNLOAD_BYTES: std::ops::RangeInclusive<usize> = 1000..=8 << 20;
 const HEADER_BYTES: usize = 1800;
@@ -60,11 +66,15 @@ const PLACEHOLDERS: [&str; 9] = [
     "064f59cc5c082ad3c25499d4428076fa0ebb38810015ecacd6135b99573e96c7",
 ];
 
+type Waiting = Arc<OnceCell<Result<Bytes, Failure>>>;
+
 pub struct Covers {
     directory: PathBuf,
     client: Client,
-    downloads: Arc<Semaphore>,
+    running: Mutex<HashMap<PathBuf, Waiting>>,
+    places: Semaphore,
     encoders: Arc<Semaphore>,
+    others: Sender<(PathBuf, DynamicImage)>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -197,11 +207,16 @@ impl Covers {
             }))
             .build()
             .expect("HTTP client can be built");
+        let (others, waiting) = channel(MAX_WAITING_SIZES);
+        let encoders = Arc::new(Semaphore::new(ENCODERS));
+        tokio::spawn(encode_in_background(waiting, encoders.clone()));
         Covers {
             directory,
             client,
-            downloads: Arc::new(Semaphore::new(DOWNLOADS)),
-            encoders: Arc::new(Semaphore::new(ENCODERS)),
+            running: Mutex::default(),
+            places: Semaphore::new(COVERS_AT_ONCE),
+            encoders,
+            others,
         }
     }
 
@@ -230,17 +245,34 @@ impl Covers {
         }
     }
 
+    /// Requests for the same image wait for the first of them.
     async fn image(
         &self,
         sources: Vec<Vec<String>>,
         shape: Shape,
         width: u32,
-    ) -> Result<Vec<u8>, Failure> {
+    ) -> Result<Bytes, Failure> {
+        let first = sources.iter().flatten().next().ok_or(Failure::Missing)?;
+        let file = self.file(first, &format!("{width}.avif"));
+        if let Ok(image) = tokio::fs::read(&file).await {
+            return Ok(image.into());
+        }
+        let waiting = {
+            let mut running = self.running.lock().unwrap();
+            running.retain(|_, waiting| Arc::strong_count(waiting) > 1);
+            running.entry(file).or_default().clone()
+        };
+        waiting.get_or_init(|| self.create(sources, shape, width)).await.clone()
+    }
+
+    async fn create(
+        &self,
+        sources: Vec<Vec<String>>,
+        shape: Shape,
+        width: u32,
+    ) -> Result<Bytes, Failure> {
         let first = sources.iter().flatten().next().ok_or(Failure::Missing)?.clone();
         let file = |width: u32| self.file(&first, &format!("{width}.avif"));
-        if let Ok(image) = tokio::fs::read(file(width)).await {
-            return Ok(image);
-        }
         let failures = [
             (Failure::Missing, "absent", MISSING_FOR),
             (Failure::Unavailable, "unavailable", UNAVAILABLE_FOR),
@@ -251,6 +283,10 @@ impl Covers {
             }
         }
 
+        let _place = self.places.acquire().await;
+        if let Ok(image) = tokio::fs::read(file(width)).await {
+            return Ok(image.into());
+        }
         let others = shape.widths().iter().copied().filter(|&other| other != width);
         let files = [width].into_iter().chain(others).map(|width| (width, file(width)));
         let image = match self.download(sources).await {
@@ -273,10 +309,9 @@ impl Covers {
         let mut running = JoinSet::new();
         for (group, addresses) in sources.into_iter().enumerate() {
             for address in addresses {
-                let (client, downloads) = (self.client.clone(), self.downloads.clone());
+                let client = self.client.clone();
                 running.spawn(async move {
                     sleep(HEAD_START * group as u32).await;
-                    let _permit = downloads.acquire_owned().await;
                     (group, fetch(&client, &address).await)
                 });
             }
@@ -302,38 +337,51 @@ impl Covers {
         best.map(|(_, image)| image).ok_or(failure)
     }
 
-    /// Encodes the first size for the answer and the others afterwards.
+    /// Encodes the first size for the answer and leaves the others to the background.
     async fn encoded(
         &self,
         image: DynamicImage,
         shape: Shape,
         files: Vec<(u32, PathBuf)>,
-    ) -> Result<Vec<u8>, Failure> {
+    ) -> Result<Bytes, Failure> {
         let permit = self.encoders.clone().acquire_owned().await;
-        let (sender, receiver) = oneshot::channel();
-        spawn_blocking(move || {
+        let others = self.others.clone();
+        let encoded = spawn_blocking(move || {
             let _permit = permit;
-            let mut sender = Some(sender);
-            let mut previous: Option<DynamicImage> = None;
-            let mut encoded = Vec::new();
-            for (width, file) in files {
-                let scaled = scaled(&image, shape, width);
-                let is_same = previous.as_ref().is_some_and(|previous| {
-                    (previous.width(), previous.height())
-                        == (scaled.width(), scaled.height())
-                });
-                if !is_same {
-                    let Some(next) = avif(&scaled) else { return };
-                    encoded = next;
+            let mut sizes = files
+                .into_iter()
+                .map(|(width, file)| (file, scaled(&image, shape, width)));
+            let (file, wanted) = sizes.next()?;
+            let encoded = avif(&wanted)?;
+            store(&file, &encoded);
+            for (file, other) in sizes {
+                if (other.width(), other.height()) == (wanted.width(), wanted.height()) {
+                    store(&file, &encoded);
+                } else {
+                    let _ = others.try_send((file, other));
                 }
+            }
+            Some(encoded)
+        });
+        encoded.await.ok().flatten().map(Bytes::from).ok_or(Failure::Missing)
+    }
+}
+
+async fn encode_in_background(
+    mut waiting: Receiver<(PathBuf, DynamicImage)>,
+    encoders: Arc<Semaphore>,
+) {
+    while let Some((file, image)) = waiting.recv().await {
+        let permit = encoders.clone().acquire_owned().await;
+        let encoding = spawn_blocking(move || {
+            let _permit = permit;
+            if !file.exists()
+                && let Some(encoded) = avif(&image)
+            {
                 store(&file, &encoded);
-                if let Some(sender) = sender.take() {
-                    let _ = sender.send(encoded.clone());
-                }
-                previous = Some(scaled);
             }
         });
-        receiver.await.map_err(|_| Failure::Missing)
+        let _ = encoding.await;
     }
 }
 
@@ -523,11 +571,44 @@ mod tests {
         assert!(covers.file(source, "unavailable").exists());
 
         let image = DynamicImage::ImageRgb8(gradient(200, 300));
-        let files = vec![(160, covers.file(source, "160.avif"))];
-        let encoded = covers.encoded(image, Shape::Book, files).await.ok().unwrap();
+        let files =
+            [160, 96].map(|width| (width, covers.file(source, &format!("{width}.avif"))));
+        let encoded = covers.encoded(image, Shape::Book, files.to_vec());
+        let encoded = encoded.await.ok().unwrap();
         assert_eq!(&encoded[4..12], b"ftypavif");
         let kept = covers.image(wanted(), Shape::Book, 160).await;
         assert_eq!(kept.ok().unwrap(), encoded);
+        for _ in 0..100 {
+            if files[1].1.exists() {
+                break;
+            }
+            sleep(Duration::from_millis(100)).await;
+        }
+        assert_ne!(fs::read(&files[1].1).unwrap(), encoded);
         fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[tokio::test]
+    async fn requests_for_the_same_image_share_one_result() {
+        let directory =
+            std::env::temp_dir().join(format!("shared-covers-{}", std::process::id()));
+        let covers = Covers::new(directory.clone());
+        let sources = || vec![vec!["https://unreachable.invalid/shared.jpg".to_string()]];
+        let file = covers.file(&sources()[0][0], "160.avif");
+        let running = Waiting::default();
+        covers.running.lock().unwrap().insert(file, running.clone());
+
+        let first = running.get_or_init(async || {
+            sleep(Duration::from_millis(50)).await;
+            Ok(Bytes::from_static(b"shared"))
+        });
+        let second = covers.image(sources(), Shape::Book, 160);
+        let (_, second) = tokio::join!(first, second);
+        assert_eq!(second.ok().unwrap(), "shared");
+
+        drop(running);
+        let later = covers.image(sources(), Shape::Book, 160).await;
+        assert!(matches!(later, Err(Failure::Unavailable)));
+        let _ = fs::remove_dir_all(directory);
     }
 }
