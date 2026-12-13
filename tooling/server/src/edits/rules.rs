@@ -28,7 +28,10 @@ enum Shape {
     Audience,
     Address,
     Isbn,
-    /// The name of an image that was uploaded before.
+    Format,
+    /// The number of another book or author.
+    Number,
+    /// The name of an image that was uploaded before, or `none`.
     Image,
 }
 
@@ -39,6 +42,10 @@ enum Detail {
     Language,
     /// The name of the site a link leads to.
     Site,
+    /// What someone did for a book.
+    Role,
+    /// The number of an author who has a page.
+    Author,
     /// One of these, and the edit names a year.
     OneOf(&'static [&'static str]),
 }
@@ -66,8 +73,9 @@ const fn rule(
     Rule { kind, field, shape, detail, single }
 }
 
-const RULES: [Rule; 55] = [
+const RULES: [Rule; 69] = [
     rule("work", "title", Shape::Title, Detail::None, true),
+    rule("work", "author", Shape::Name, Detail::Author, false),
     rule("work", "summary", Shape::Text, Detail::None, true),
     rule("work", "first_published", Shape::Year, Detail::None, true),
     rule("work", "series", Shape::Name, Detail::Volume, true),
@@ -76,6 +84,7 @@ const RULES: [Rule; 55] = [
     rule("work", "title_translation", Shape::Title, Detail::Language, false),
     rule("work", "translator", Shape::Name, Detail::Language, false),
     rule("work", "illustrator", Shape::Name, Detail::None, false),
+    rule("work", "contributor", Shape::Name, Detail::Role, false),
     rule("work", "page_count", Shape::Pages, Detail::None, true),
     rule("work", "main_character", Shape::Name, Detail::None, false),
     rule("work", "setting_place", Shape::Name, Detail::None, false),
@@ -89,6 +98,7 @@ const RULES: [Rule; 55] = [
     rule("work", "related_work", Shape::Title, Detail::None, false),
     rule("work", "link", Shape::Address, Detail::Site, false),
     rule("work", "cover", Shape::Image, Detail::None, true),
+    rule("work", MERGED, Shape::Number, Detail::None, true),
     rule("work", "other", Shape::Text, Detail::None, false),
     rule("author", "name", Shape::Name, Detail::None, true),
     rule("author", "bio", Shape::Text, Detail::None, true),
@@ -108,7 +118,18 @@ const RULES: [Rule; 55] = [
     rule("author", "missing_work", Shape::Title, Detail::None, false),
     rule("author", "link", Shape::Address, Detail::Site, false),
     rule("author", "photo", Shape::Image, Detail::None, true),
+    rule("author", MERGED, Shape::Number, Detail::None, true),
     rule("author", "other", Shape::Text, Detail::None, false),
+    rule(SERIES, "name", Shape::Title, Detail::None, true),
+    rule(SERIES, "summary", Shape::Text, Detail::None, true),
+    rule(EDITION, "isbn", Shape::Isbn, Detail::None, true),
+    rule(EDITION, "year", Shape::Year, Detail::None, true),
+    rule(EDITION, "publisher", Shape::Title, Detail::None, true),
+    rule(EDITION, "format", Shape::Format, Detail::None, true),
+    rule(EDITION, "pages", Shape::Pages, Detail::None, true),
+    rule(EDITION, "language", Shape::Language, Detail::None, true),
+    rule(EDITION, "translator", Shape::Name, Detail::None, true),
+    rule(EDITION, "narrator", Shape::Name, Detail::None, true),
     rule("new", "title", Shape::Title, Detail::None, true),
     rule("new", "author", Shape::Name, Detail::None, false),
     rule("new", "language", Shape::Language, Detail::None, true),
@@ -125,8 +146,28 @@ const RULES: [Rule; 55] = [
 ];
 /// Fields of the catalogue with a value for every language.
 const WRITTEN: [&str; 5] = ["title", "summary", "cover", "name", "bio"];
+pub const WORK: &str = "work";
+pub const AUTHOR: &str = "author";
 /// A book the catalogue does not have.
 pub const NEW: &str = "new";
+/// A series, by the number of its first book.
+pub const SERIES: &str = "series";
+/// One printing of a book, by its ISBN.
+pub const EDITION: &str = "edition";
+/// Says that this is the same as another book or author, which stays.
+pub const MERGED: &str = "merged_into";
+/// In place of an image: the one there is wrong.
+pub const NO_IMAGE: &str = "none";
+pub const ROLES: [(&str, &str); 6] = [
+    ("editor", "Edited by"),
+    ("narrator", "Narrated by"),
+    ("foreword", "Foreword by"),
+    ("afterword", "Afterword by"),
+    ("cover artist", "Cover by"),
+    ("photographer", "Photographs by"),
+];
+const FORMATS: [&str; 6] =
+    ["Hardcover", "Paperback", "Ebook", "Audiobook", "Comic", "Mass market"];
 pub const NEEDED: [&str; 3] = ["title", "author", "language"];
 /// Notes for the one who checks, shown on no page.
 pub const OTHER: &str = "other";
@@ -150,6 +191,9 @@ pub struct Edit {
     pub language: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub source: String,
+    /// The ISBN of the edition that is changed.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub edition: String,
 }
 
 /// What reading the source of an edit showed.
@@ -168,7 +212,12 @@ pub fn fields(kind: &str) -> impl Iterator<Item = &'static str> {
 }
 
 pub fn is_written(kind: &str, field: &str) -> bool {
-    kind != NEW && WRITTEN.contains(&field)
+    [WORK, AUTHOR, SERIES].contains(&kind) && WRITTEN.contains(&field)
+}
+
+/// The series of a book can be called differently in every language.
+fn can_be_written(kind: &str, field: &str) -> bool {
+    kind == WORK && field == SERIES
 }
 
 pub fn is_single(kind: &str, field: &str) -> bool {
@@ -188,11 +237,19 @@ impl Edit {
         if !is_source {
             return Some("the source is not a web address starting with https://");
         }
-        let is_written = is_written(rule.kind, rule.field);
-        if is_written != is_language(&self.language)
-            || !is_written && !self.language.is_empty()
-        {
+        let has_language = is_language(&self.language);
+        let is_right = match is_written(rule.kind, rule.field) {
+            true => has_language,
+            false if can_be_written(rule.kind, rule.field) => {
+                has_language || self.language.is_empty()
+            }
+            false => self.language.is_empty(),
+        };
+        if !is_right {
             return Some("the language is missing or not known");
+        }
+        if (rule.kind == EDITION) != is_isbn(&self.edition) {
+            return Some("an edition needs its ISBN with 13 digits");
         }
         if self.value.is_empty() {
             let is_kept = ["title", "name"].contains(&rule.field);
@@ -210,7 +267,9 @@ impl Edit {
             Shape::Audience => AUDIENCES.contains(&self.value.as_str()),
             Shape::Address => is_address(&self.value),
             Shape::Isbn => isbn_key(&self.value).is_some(),
-            Shape::Image => is_image(&self.value),
+            Shape::Format => FORMATS.contains(&self.value.as_str()),
+            Shape::Number => number(&self.value).is_some(),
+            Shape::Image => is_image(&self.value) || self.value == NO_IMAGE,
         };
         if !is_value {
             return Some(match rule.shape {
@@ -231,6 +290,8 @@ impl Edit {
                     || self.detail.is_empty() && self.field != "title_translation"
             }
             Detail::Site => is_name(&self.detail),
+            Detail::Role => ROLES.iter().any(|(role, _)| *role == self.detail),
+            Detail::Author => self.detail.is_empty() || number(&self.detail).is_some(),
             Detail::OneOf(known) => known.contains(&self.detail.as_str()),
         };
         if !is_detail {
@@ -248,15 +309,16 @@ impl Edit {
     /// Whether visitors have to say where they know it from.
     pub fn needs_source(&self) -> bool {
         let is_own_text =
-            ["summary", "cover", "photo", OTHER].contains(&self.field.as_str());
+            ["summary", "cover", "photo", MERGED, OTHER].contains(&self.field.as_str());
         !is_own_text && !self.value.is_empty()
     }
 
     pub fn can_be_proven(&self) -> bool {
         let shape = self.rule().map(|rule| rule.shape);
-        let shape = shape.filter(|_| self.kind != NEW && !self.value.is_empty());
+        let is_known = [WORK, AUTHOR].contains(&self.kind.as_str());
+        let shape = shape.filter(|_| is_known && !self.value.is_empty());
         let is_judged =
-            [Shape::Text, Shape::Address, Shape::Audience, Shape::Image, Shape::Isbn];
+            [Shape::Text, Shape::Address, Shape::Audience, Shape::Image, Shape::Number];
         shape.is_some_and(|shape| !is_judged.contains(&shape))
     }
 
@@ -277,6 +339,12 @@ impl Edit {
         let states_year = self.year.is_none_or(|year| page.states(&year.to_string()));
         states_value && states_volume && states_year
     }
+}
+
+fn is_isbn(text: &str) -> bool {
+    text.len() == 13
+        && text.bytes().all(|byte| byte.is_ascii_digit())
+        && isbn_key(text).is_some()
 }
 
 pub fn is_image(name: &str) -> bool {
@@ -448,6 +516,18 @@ mod tests {
     }
 
     #[test]
+    fn editions_have_an_isbn_and_only_editions() {
+        let pages = |kind: &str, field: &str, isbn: &str| {
+            Edit { edition: isbn.into(), ..edit(kind, field, "262", "") }.flaw()
+        };
+        assert_eq!(pages("edition", "pages", "9783161484100"), None);
+        assert!(pages("edition", "pages", "").is_some());
+        assert!(pages("edition", "pages", "9783161484101").is_some(), "wrong digit");
+        assert!(pages("edition", "pages", "3-16-148410-X").is_some());
+        assert!(pages("work", "page_count", "9783161484100").is_some());
+    }
+
+    #[test]
     fn values_can_be_removed_but_titles_only_replaced() {
         let removal = |field: &str, old: &str, language: &str| {
             let edit = edit("work", field, "", "");
@@ -477,7 +557,7 @@ mod tests {
     fn the_published_schema_lists_the_same_fields() {
         let schema = include_str!("../../static/edit.schema.json");
         let schema: Value = serde_json::from_str(schema).unwrap();
-        for kind in ["work", "author", "new"] {
+        for kind in [WORK, AUTHOR, NEW, SERIES, EDITION] {
             let listed = schema["$defs"][kind]["properties"]["field"]["enum"].clone();
             let listed: Vec<String> = serde_json::from_value(listed).unwrap();
             let rules = RULES.iter().filter(|rule| rule.kind == kind);

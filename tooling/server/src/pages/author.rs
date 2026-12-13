@@ -1,5 +1,5 @@
 use super::*;
-use crate::covers;
+use crate::{covers, edits::AUTHOR};
 use bookinfo::offline::names::aliases;
 
 const SERIES_WORKS: usize = 100;
@@ -74,6 +74,10 @@ pub async fn author_or_photo(
 
 fn author(shelf: &Shelf, number: u32, code: Option<&str>, page: usize) -> Response {
     let books = &shelf.books;
+    let into = shelf.changes.merged_into(AUTHOR, number);
+    if let Some(into) = into.filter(|&into| books.author_of_number(into).is_some()) {
+        return moved(format!("/a/{into}"));
+    }
     let Some(index) = books.author_of_number(number) else { return not_found() };
     let wanted = code.map(|code| books.language(code));
     if wanted == Some(None) {
@@ -88,10 +92,10 @@ fn author(shelf: &Shelf, number: u32, code: Option<&str>, page: usize) -> Respon
     if author.number != number || code != Some(own_code) {
         return moved(base);
     }
-    let works = books.author_works(index);
-    let Some(pager) = Pager::new(&base, page, works.len()) else { return moved(base) };
-
     let mut shown = shelf.author_editions(index, Some(language));
+    let count = shown.len();
+    let Some(pager) = Pager::new(&base, page, count) else { return moved(base) };
+
     let series = author_series(shelf, &shown, language);
     shown.sort_by_key(|&number| {
         let edition = books.edition(number);
@@ -156,7 +160,7 @@ fn author(shelf: &Shelf, number: u32, code: Option<&str>, page: usize) -> Respon
     });
     render(AuthorPage {
         name,
-        books: counted(works.len(), "book"),
+        books: counted(count, "book"),
         dates: match (author.born, author.died) {
             (0, 0) => String::new(),
             (born, 0) => format!("Born {born}"),

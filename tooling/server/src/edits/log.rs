@@ -1,17 +1,22 @@
 use super::{
     guard::{hex, random_bytes},
     page::normalized,
-    rules::{Check, Edit, NEW, OTHER, is_single, is_written},
+    rules::{
+        AUTHOR, Check, EDITION, Edit, MAX_EDITS, MERGED, NEW, OTHER, SERIES, WORK,
+        is_single,
+    },
 };
 use crate::shelf::now;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     fs::{self, File, OpenOptions},
     io::{self, BufRead, Write},
     path::Path,
 };
+
+const MAX_MERGES: usize = 8;
 
 /// An edit in the log of what is on the pages.
 #[derive(Deserialize, Serialize)]
@@ -39,6 +44,9 @@ pub struct Suggestion {
     note: String,
     pub edits: Vec<Edit>,
     checks: Vec<Check>,
+    /// The places of the edits in the suggestion, as some may be decided already.
+    #[serde(default)]
+    pub places: Vec<usize>,
 }
 
 impl Suggestion {
@@ -48,7 +56,9 @@ impl Suggestion {
         edits: Vec<Edit>,
         checks: Vec<Check>,
     ) -> Suggestion {
-        Suggestion { batch: random_hex(6), editor, added: now(), note, edits, checks }
+        let places = (0..edits.len()).collect();
+        let batch = random_hex(6);
+        Suggestion { batch, editor, added: now(), note, edits, checks, places }
     }
 }
 
@@ -79,11 +89,51 @@ pub fn entries(file: &Path) -> Vec<Entry> {
     added.filter(is_kept).collect()
 }
 
-/// The suggestions nobody decided on yet.
+/// The suggestions nobody decided on yet, without the edits that are decided.
 pub fn waiting(file: &Path) -> Vec<Suggestion> {
-    let (decided, added) = without(lines(file), "decided");
-    let added = added.into_iter().filter_map(|line| serde_json::from_value(line).ok());
-    added.filter(|found: &Suggestion| !decided.contains(&found.batch)).collect()
+    let mut waiting: Vec<Suggestion> = Vec::new();
+    let mut decided: HashMap<String, HashSet<usize>> = HashMap::new();
+    for line in lines(file) {
+        let Some(batch) = line.get("decided").and_then(Value::as_str) else {
+            waiting.extend(serde_json::from_value::<Suggestion>(line).ok());
+            continue;
+        };
+        let places = line["places"].as_array();
+        let places: Vec<usize> = match places {
+            Some(places) => {
+                places.iter().filter_map(|at| Some(at.as_u64()? as usize)).collect()
+            }
+            None => (0..MAX_EDITS).collect(),
+        };
+        decided.entry(batch.to_string()).or_default().extend(places);
+    }
+    for suggestion in &mut waiting {
+        let decided = decided.remove(&suggestion.batch).unwrap_or_default();
+        let is_left = |at: &usize| !decided.contains(at);
+        let edits = std::mem::take(&mut suggestion.edits).into_iter().enumerate();
+        let checks = std::mem::take(&mut suggestion.checks).into_iter().enumerate();
+        suggestion.places = (0..edits.len()).filter(is_left).collect();
+        let edits = edits.filter(|(at, _)| is_left(at));
+        suggestion.edits = edits.map(|(_, edit)| edit).collect();
+        let checks = checks.filter(|(at, _)| is_left(at));
+        suggestion.checks = checks.map(|(_, check)| check).collect();
+    }
+    waiting.retain(|suggestion| !suggestion.edits.is_empty());
+    waiting
+}
+
+/// Marks edits of suggestions as decided.
+pub fn decide<'a>(
+    file: &Path,
+    chosen: impl Iterator<Item = (&'a str, usize)>,
+) -> io::Result<()> {
+    let mut places: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
+    chosen.for_each(|(batch, at)| places.entry(batch).or_default().push(at));
+    let marks = places.iter().map(
+        |(batch, places)| json!({ "decided": batch, "places": places, "added": now() }),
+    );
+    let marks: Vec<Value> = marks.collect();
+    if marks.is_empty() { Ok(()) } else { append(file, &marks) }
 }
 
 /// The number for the next new book. Those of undone ones are not used again.
@@ -108,20 +158,25 @@ pub fn undo(file: &Path, name: &str) -> io::Result<usize> {
     Ok(before - entries(file).len())
 }
 
-type Place = (String, u32, String, String);
+type Target = (String, u32);
+/// Target, field, language and ISBN.
+type Place = (Target, String, String, String);
 
 /// What the edits together change.
 #[derive(Default)]
 pub struct Changes {
-    added: Vec<Edit>,
+    added: BTreeMap<Target, Vec<Edit>>,
     /// Places and what is no longer there.
     removed: HashSet<(Place, String)>,
-    texts: HashMap<Place, String>,
-    targets: HashSet<(String, u32)>,
+}
+
+fn target(kind: &str, id: u32) -> Target {
+    (kind.to_string(), id)
 }
 
 fn place(edit: &Edit) -> Place {
-    (edit.kind.clone(), edit.id, edit.field.clone(), edit.language.clone())
+    let target = target(&edit.kind, edit.id);
+    (target, edit.field.clone(), edit.language.clone(), edit.edition.clone())
 }
 
 impl Changes {
@@ -135,86 +190,126 @@ impl Changes {
             let place = place(&edit);
             let old = normalized(&edit.old);
             let is_single = is_single(&edit.kind, &edit.field);
-            changes.added.retain(|known| {
+            let added = changes.added.entry(place.0.clone()).or_default();
+            added.retain(|known| {
                 let is_replaced = is_single || normalized(&known.value) == old;
                 self::place(known) != place || !is_replaced
             });
-            changes.targets.insert((edit.kind.clone(), edit.id));
             if !old.is_empty() {
                 changes.removed.insert((place.clone(), old));
             }
-            changes.removed.remove(&(place.clone(), normalized(&edit.value)));
-            if edit.value.is_empty() {
-                changes.texts.remove(&place);
-                continue;
+            if !edit.value.is_empty() {
+                changes.removed.remove(&(place, normalized(&edit.value)));
+                added.push(edit);
             }
-            let is_shown = ["first_published", "photo"].contains(&edit.field.as_str());
-            if is_shown || is_written(&edit.kind, &edit.field) {
-                changes.texts.insert(place, edit.value.clone());
-            }
-            changes.added.push(edit);
         }
         changes
     }
 
-    /// The edits that add something to a book or author.
+    /// The edits that add something to a book, author or series.
     pub fn about(&self, kind: &str, id: u32) -> impl Iterator<Item = &Edit> {
-        self.added.iter().filter(move |edit| edit.id == id && edit.kind == kind)
+        let found = (!self.added.is_empty()).then(|| self.added.get(&target(kind, id)));
+        found.flatten().into_iter().flatten()
+    }
+
+    fn all(&self, kind: &str) -> impl Iterator<Item = &Edit> {
+        let kinds = target(kind, 0)..=target(kind, u32::MAX);
+        self.added.range(kinds).flat_map(|(_, edits)| edits)
     }
 
     /// The books the catalogue does not have, the latest first.
     pub fn new_books(&self) -> impl Iterator<Item = u32> {
-        let titles = self.added.iter().rev();
-        titles
-            .filter(|edit| edit.kind == NEW && edit.field == "title")
-            .map(|edit| edit.id)
+        let kinds = target(NEW, 0)..=target(NEW, u32::MAX);
+        let books = self.added.range(kinds).rev().filter(|(_, edits)| !edits.is_empty());
+        books.map(|((_, id), _)| *id)
     }
 
     /// Books and their place in a series, as edited.
     pub fn volumes(&self) -> impl Iterator<Item = &Edit> {
-        self.added.iter().filter(|edit| edit.kind == "work" && edit.field == "series")
+        self.all(WORK).filter(|edit| edit.field == SERIES)
     }
 
-    /// Whether the book was taken out of the series the catalogue has it in.
-    pub fn leaves_series(&self, id: u32, name: &str) -> bool {
-        let edit = Edit {
-            kind: "work".into(),
-            id,
-            field: "series".into(),
-            value: name.into(),
-            ..Edit::default()
-        };
-        self.is_removed(&edit)
+    /// The books that name this author since an edit.
+    pub fn works_of(&self, author: u32) -> impl Iterator<Item = u32> {
+        let credits = self.all(WORK).filter(|edit| edit.field == AUTHOR);
+        let own = credits.filter(move |edit| edit.detail.parse() == Ok(author));
+        own.map(|edit| edit.id)
+    }
+
+    /// Those that are the same as this book or author.
+    pub fn duplicates_of<'a>(
+        &'a self,
+        kind: &'a str,
+        id: u32,
+    ) -> impl Iterator<Item = u32> + 'a {
+        let merged = self.all(kind).filter(|edit| edit.field == MERGED);
+        let merged = merged.map(|edit| edit.id);
+        merged.filter(move |&other| self.merged_into(kind, other) == Some(id))
+    }
+
+    /// The book or author that stands for this one.
+    pub fn merged_into(&self, kind: &str, id: u32) -> Option<u32> {
+        let next = |id| self.value(kind, id, MERGED, "")?.parse::<u32>().ok();
+        let mut found = next(id)?;
+        for _ in 0..MAX_MERGES {
+            let Some(further) = next(found) else { return Some(found) };
+            found = further;
+        }
+        None
+    }
+
+    /// The book an edition with this ISBN was added to.
+    pub fn book_of(&self, isbn: &str) -> Option<u32> {
+        self.all(EDITION).find(|edit| edit.edition == isbn).map(|edit| edit.id)
+    }
+
+    fn value(&self, kind: &str, id: u32, field: &str, language: &str) -> Option<&str> {
+        let mut edits = self.about(kind, id);
+        let found = edits.find(|edit| edit.field == field && edit.language == language);
+        found.map(|edit| edit.value.as_str())
     }
 
     /// The edited title, name, text or year of a place.
     pub fn text(&self, kind: &str, id: u32, field: &str, language: &str) -> Option<&str> {
-        if self.texts.is_empty() {
-            return None;
-        }
-        let place = (kind.to_string(), id, field.to_string(), language.to_string());
-        self.texts.get(&place).map(String::as_str)
+        self.value(kind, id, field, language)
     }
 
-    /// Whether a text of the catalogue was removed without a better one.
-    pub fn is_removed(&self, edit: &Edit) -> bool {
+    fn is_removed(&self, edit: &Edit) -> bool {
         self.removed.contains(&(place(edit), normalized(&edit.value)))
     }
 
-    pub fn is_text_removed(
+    /// Whether a value of the catalogue was taken away, in a language or at all.
+    pub fn removes(
         &self,
         kind: &str,
         id: u32,
         field: &str,
         language: &str,
-        text: &str,
+        value: &str,
     ) -> bool {
-        let edit = Edit {
+        let edit = |language: &str| Edit {
             kind: kind.into(),
             id,
             field: field.into(),
-            value: text.into(),
+            value: value.into(),
             language: language.into(),
+            ..Edit::default()
+        };
+        !self.removed.is_empty()
+            && (self.is_removed(&edit(language)) || self.is_removed(&edit("")))
+    }
+
+    pub fn has_removals(&self) -> bool {
+        !self.removed.is_empty()
+    }
+
+    pub fn removes_edition(&self, id: u32, isbn: &str) -> bool {
+        let edit = Edit {
+            kind: EDITION.into(),
+            id,
+            field: "isbn".into(),
+            value: isbn.into(),
+            edition: isbn.into(),
             ..Edit::default()
         };
         !self.removed.is_empty() && self.is_removed(&edit)
@@ -223,7 +318,8 @@ impl Changes {
     /// The facts of the edits, then those in `file` that the edits leave.
     pub fn facts(&self, file: &Path) -> io::Result<Vec<u8>> {
         let mut facts = Vec::new();
-        for edit in self.added.iter().filter(|edit| edit.kind != NEW) {
+        let edits = self.all(WORK).chain(self.all(AUTHOR));
+        for edit in edits.filter(|edit| edit.field != SERIES) {
             let fact = json!({
                 "kind": edit.kind,
                 "id": edit.id.to_string(),
@@ -240,7 +336,7 @@ impl Changes {
             return Ok(facts);
         }
         for line in fs::read(file)?.split_inclusive(|&byte| byte == b'\n') {
-            if self.targets.is_empty() || self.is_left(line) {
+            if self.added.is_empty() || self.is_left(line) {
                 facts.extend(line);
             }
         }
@@ -251,21 +347,19 @@ impl Changes {
         let Ok(line) = serde_json::from_slice::<Value>(line) else { return false };
         let text = |name: &str| line[name].as_str().unwrap_or_default().to_string();
         let Ok(id) = text("id").parse() else { return false };
-        let target = (text("kind"), id);
-        if !self.targets.contains(&target) {
-            return true;
-        }
+        let (kind, field) = (text("kind"), text("field"));
+        let Some(added) = self.added.get(&target(&kind, id)) else { return true };
         let fact = Edit {
-            kind: target.0,
+            kind,
             id,
-            field: text("field"),
+            field,
             value: text("value"),
             language: text("language"),
             ..Edit::default()
         };
         let place = place(&fact);
         let is_filled = is_single(&fact.kind, &fact.field)
-            && self.added.iter().any(|known| self::place(known) == place);
+            && added.iter().any(|known| self::place(known) == place);
         !is_filled && !self.is_removed(&fact)
     }
 }
@@ -273,6 +367,7 @@ impl Changes {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::edits::rules::is_written;
 
     fn edit(field: &str, old: &str, value: &str) -> Edit {
         let language = if is_written("work", field) { "en" } else { "" };
@@ -328,6 +423,18 @@ mod tests {
         assert_eq!(changes.text("work", 5, "title", "en"), Some("The Harbour"));
         assert_eq!(changes.text("work", 5, "title", "de"), None);
         assert_eq!(changes.text("work", 5, "summary", "en"), None);
-        assert!(changes.is_removed(&edit("summary", "", "Old.")));
+        assert!(changes.removes("work", 5, "summary", "en", "Old."));
+        assert!(!changes.removes("work", 5, "summary", "de", "Old."));
+    }
+
+    #[test]
+    fn duplicates_lead_to_the_one_that_stays() {
+        let merge = |id: u32, into: &str| Edit { id, ..edit(MERGED, "", into) };
+        let merges = [merge(5, "6"), merge(6, "7"), merge(8, "9"), merge(9, "8")];
+        let changes = Changes::of(merges.into_iter());
+        assert_eq!(changes.merged_into("work", 5), Some(7));
+        assert_eq!(changes.merged_into("work", 7), None);
+        assert_eq!(changes.duplicates_of("work", 7).collect::<Vec<_>>(), [5, 6]);
+        assert_eq!(changes.merged_into("work", 8), None, "a circle leads nowhere");
     }
 }

@@ -89,8 +89,8 @@ fn render(template: impl Template) -> Response {
 
 fn row<'a>(shelf: &'a Shelf, number: u32) -> Row<'a> {
     let (edition, card) = shelf.card(number);
-    let names =
-        card.credits.iter().take(2).map(|&credit| shelf.books.credit_name(credit));
+    let credits = shelf.credits(edition, &card);
+    let names = credits.iter().take(2).map(|(_, name)| *name);
     let names = names.collect::<Vec<_>>().join(", ");
     let year = year(shelf, edition);
     let language = english_name(shelf.books.code(edition.language));
@@ -100,7 +100,7 @@ fn row<'a>(shelf: &'a Shelf, number: u32) -> Row<'a> {
         link: shelf.link(edition),
         title: card.title.to_string(),
         subtitle: card.subtitle.to_string(),
-        author: shelf.first_author(&card),
+        author: credits.first().map_or("", |(_, name)| name),
         detail: joined(&[&names, &year, language, &series], " · "),
         rating: rating.map(|rating| format!("★ {rating:.1}")).unwrap_or_default(),
         cover: shelf.cover(edition, SMALL_COVER).unwrap_or_default(),

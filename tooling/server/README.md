@@ -47,9 +47,16 @@ same `router()` inside a larger server that adds both.
 opens a page, `#new=` a new book, `#many=` a table or JSON with many changes. Changes follow
 `static/edit.schema.json`: a new value, a better one for `old`, or the removal of `old`.
 
+| Kind | Is about |
+| --- | --- |
+| `work`, `author` | A book in all languages, an author. `merged_into` makes a duplicate lead to the one that stays; the image `none` hides a wrong cover |
+| `edition` | One printing, by its ISBN. An unknown ISBN adds an edition to the book |
+| `series` | Name and text of a series per language, by its first book. Its volumes are the field `series` of each book, also per language |
+| `new` | A book the catalogue does not have |
+
 Without the key a change is a suggestion: it waits in a queue nobody else sees. `/review`
-lists the queue for those with the key, who accept, amend or reject each change, reject all
-of a sender, and undo what is on the pages. With the key changes are on the pages a second
+lists the queue by book for those with the key, who accept, amend or reject each change, all
+of a book, all of a sender or everything, and undo what they accepted. With the key changes are on the pages a second
 later. `<data>/edits.key` holds the SHA-256 of the key. Opening `/review#key=<key>` once
 keeps the key in that browser; what follows `#` never reaches a log.
 

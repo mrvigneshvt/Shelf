@@ -53,6 +53,7 @@ struct SeriesPage<'a> {
     books: String,
     by: String,
     note: String,
+    text: &'a str,
     summary: String,
     authors: Vec<(String, &'a str)>,
     alternates: Vec<(String, String)>,
@@ -77,7 +78,9 @@ pub async fn search(
     let page = parameters.p.min(MAX_RESULTS_PAGE);
     let (start, end) = (page * RESULTS_PER_PAGE, (page + 1) * RESULTS_PER_PAGE);
     let hits = Search::new(&shelf.books, query).search(end + 1, |_, _| true);
-    let found: Vec<u32> = hits.iter().map(|hit| hit.edition).collect();
+    let found = hits.iter().map(|hit| hit.edition);
+    let found = found.filter(|&hit| !shelf.is_merged(shelf.books.edition(hit)));
+    let found: Vec<u32> = found.collect();
     let mut authors = Vec::new();
     if page == 0 {
         let searched = &found[..found.len().min(SEARCHED_FOR_AUTHORS)];
@@ -124,6 +127,10 @@ fn encoded(text: &str) -> String {
 }
 
 pub async fn isbn(Loaded(shelf): Loaded, Path(isbn): Path<String>) -> Response {
+    let digits: String = isbn.chars().filter(char::is_ascii_digit).collect();
+    if let Some(book) = shelf.changes.book_of(&digits) {
+        return Redirect::to(&format!("/b/{book}")).into_response();
+    }
     match isbn_key(&isbn).and_then(|key| shelf.books.isbn(key)) {
         Some(found) => {
             Redirect::to(&shelf.link(shelf.books.edition(found))).into_response()
@@ -238,6 +245,7 @@ pub async fn series(
         summary: format!("{note}: {}", titles.collect::<Vec<_>>().join(", ")),
         books,
         note,
+        text: shelf.series_text(edition),
         alternates: alternates(&shelf, &format!("/series/{id}"), languages.into_iter()),
         link: pager.link,
         data,
@@ -255,7 +263,9 @@ fn series_authors<'a>(
     let mut seen = HashSet::new();
     let authors = volumes.iter().filter_map(|&(_, number)| {
         let (edition, card) = shelf.card(number);
-        let (author, name) = *shelf.authors(&card).first()?;
+        let credits = shelf.credits(edition, &card);
+        let (author, name) =
+            credits.first().and_then(|(author, name)| Some(((*author)?, *name)))?;
         let code = shelf.books.code(edition.language);
         let link = format!("/a/{}/{code}", shelf.author_number(author));
         seen.insert(author).then_some((link, name))

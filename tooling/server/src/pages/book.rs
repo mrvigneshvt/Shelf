@@ -1,10 +1,13 @@
 use super::*;
-use crate::{covers, shelf::now};
+use crate::{
+    covers,
+    edits::{ROLES, WORK},
+    shelf::{Printing, now},
+};
 use bookinfo::offline::{
     books::{Card, Details, Edition},
     facts::{TAG_FIELDS, WORK_FIELDS, slug},
     library::Found,
-    names::formats,
     stores::{Offer, offers},
 };
 use std::collections::HashMap;
@@ -34,15 +37,6 @@ struct Shown<'a> {
     rows: Vec<Row<'a>>,
 }
 
-struct PrintingRow<'a> {
-    year: u32,
-    publisher: &'a str,
-    formats: String,
-    language: &'static str,
-    price: &'a str,
-    isbn: &'a str,
-}
-
 #[derive(Template)]
 #[template(path = "book.html")]
 struct BookPage<'a> {
@@ -54,7 +48,7 @@ struct BookPage<'a> {
     subtitle: &'a str,
     cover: String,
     icon: String,
-    authors: Vec<(u32, &'a str)>,
+    authors: Vec<Item>,
     overview: String,
     stats: String,
     links: Vec<Link<'a>>,
@@ -70,7 +64,7 @@ struct BookPage<'a> {
     series: Option<Shown<'a>>,
     more: Option<Shown<'a>>,
     rows: Vec<Row<'a>>,
-    printings: Vec<PrintingRow<'a>>,
+    printings: Vec<Printing>,
     data: String,
     crumbs: String,
 }
@@ -90,6 +84,9 @@ pub async fn book_or_cover(
 }
 
 fn book(shelf: &Shelf, id: u32, code: Option<&str>) -> Response {
+    if let Some(into) = shelf.changes.merged_into(WORK, id) {
+        return moved(format!("/b/{into}"));
+    }
     let group = match shelf.find(id) {
         Found::Book(group) => group,
         Found::Moved(to) => {
@@ -115,7 +112,9 @@ fn page(shelf: &Shelf, number: u32) -> Response {
     let about = shelf.facts.work(shelf.id(edition));
     let (details, descriptions) = shelf.details(number);
     let (description, is_translated) = shelf.description(edition, &details);
-    let authors = shelf.authors(&card);
+    let credits = shelf.credits(edition, &card);
+    let authors = credits.iter().filter_map(|&(index, name)| Some((index?, name)));
+    let authors: Vec<(u32, &str)> = authors.collect();
     let link = shelf.link(edition);
 
     let mut excluded = vec![edition.group];
@@ -142,31 +141,27 @@ fn page(shelf: &Shelf, number: u32) -> Response {
         Shown { link, name, total: works.len(), rows }
     });
     let similar = shelf.similar_editions(number, &excluded, SIMILAR_BOOKS);
+    let similar =
+        similar.into_iter().filter(|&other| !shelf.is_merged(books.edition(other)));
 
     let links = external_links(&details.identifiers, about);
     let free = links.iter().find(|link| link.label == "Project Gutenberg");
     let free = free.map(|link| link.url.clone()).unwrap_or_default();
     let label = shelf.series_label(edition).unwrap_or_default();
-    let headline =
-        headline(&card, series.as_ref(), &label, shelf.first_author(&card), &free);
+    let headline = headline(
+        &card,
+        series.as_ref(),
+        &label,
+        shelf.first_author(edition, &card),
+        &free,
+    );
     let year = year(shelf, edition);
     let overview = joined(&[&year, english_name(code), &label], " · ");
     let stats = stats(edition);
     let tags = tags(shelf, number, &card, about);
     let others = others(shelf, number, &card, &details, &descriptions);
     let (others, titled) = others.into_iter().partition(|other| !other.text.is_empty());
-    let printings = details.printings().map(|printing| PrintingRow {
-        year: printing.year,
-        publisher: printing.publisher,
-        formats: formats(printing.formats).collect::<Vec<_>>().join(", "),
-        language: match printing.language {
-            "" => "",
-            code => english_name(code),
-        },
-        price: printing.price,
-        isbn: printing.isbn,
-    });
-
+    let printings = shelf.printings(shelf.id(edition), &details);
     let lead = match free.is_empty() {
         true => headline.clone(),
         false => format!("Free ebook: {}", headline.trim_end_matches(" · Free ebook")),
@@ -189,16 +184,21 @@ fn page(shelf: &Shelf, number: u32) -> Response {
         description,
         is_translated,
         details: researched(shelf, edition, &authors, about, &details),
-        facts: facts(&card, code, &details, about),
+        facts: facts(shelf, edition, &card, &details, about),
         others,
         titled,
         series,
         more,
-        rows: similar.into_iter().map(|number| row(shelf, number)).collect(),
-        printings: printings.collect(),
-        authors: authors
-            .into_iter()
-            .map(|(author, name)| (shelf.author_number(author), name))
+        rows: similar.map(|number| row(shelf, number)).collect(),
+        printings,
+        authors: credits
+            .iter()
+            .map(|&(index, name)| Item {
+                text: name.to_string(),
+                link: index
+                    .map(|index| format!("/a/{}/{code}", shelf.author_number(index)))
+                    .unwrap_or_default(),
+            })
             .collect(),
         tags,
         link,
@@ -337,38 +337,50 @@ fn distinct<'a>(texts: impl Iterator<Item = &'a str>) -> Vec<&'a str> {
 }
 
 fn facts(
+    shelf: &Shelf,
+    edition: &Edition,
     card: &Card,
-    code: &str,
     details: &Details,
     about: &About,
 ) -> Vec<(&'static str, String)> {
+    let (id, code) = (shelf.id(edition), shelf.books.code(edition.language));
     let mut titles = distinct(titles_in(details, about, code));
     titles.retain(|title| title.to_lowercase() != card.title.to_lowercase());
     let original = match details.original_title.as_str() {
         "" => about.value("original_title").unwrap_or_default(),
         title => title,
     };
-    let credited = |role: &'static str| {
-        let contributors =
-            details.contributors.iter().filter(move |(known, _)| known == role);
-        contributors.map(|(_, name)| name.clone())
+    let is_left =
+        |field: &str, name: &str| !shelf.changes.removes(WORK, id, field, "", name);
+    let credited = |role: &str, field: &str| -> Vec<String> {
+        let credited = details.contributors.iter().filter(|(known, _)| known == role);
+        let names = credited.map(|(_, name)| name.clone());
+        names.filter(|name| is_left(field, name)).collect()
     };
-    let translators = details.translators.iter().cloned().chain(credited("translator"));
+    let translators = details.translators.iter().cloned();
+    let translators = translators.filter(|name| is_left("translator", name));
+    let translators = translators.chain(credited("translator", "translator"));
     let translators = completed(translators, about, "translator");
-    let illustrators = completed(credited("illustrator"), about, "illustrator");
-    let facts = [
-        (
-            "Original title",
-            if original == card.title { "" } else { original }.to_string(),
-        ),
+    let illustrators = credited("illustrator", "illustrator").into_iter();
+    let illustrators = completed(illustrators, about, "illustrator");
+    let original = if original == card.title { "" } else { original };
+    let mut facts = vec![
+        ("Original title", original.to_string()),
         ("Translated by", translators.join(", ")),
         ("Illustrated by", illustrators.join(", ")),
-        ("Edited by", credited("editor").collect::<Vec<_>>().join(", ")),
-        ("Narrated by", credited("narrator").collect::<Vec<_>>().join(", ")),
         ("Also titled", titles.join(" · ")),
         ("Words", about.value("word_count").unwrap_or_default().to_string()),
     ];
-    facts.into_iter().filter(|(_, value)| !value.is_empty()).collect()
+    for (role, label) in ROLES {
+        let added = shelf.changes.about(WORK, id).filter(|edit| {
+            (edit.field.as_str(), edit.detail.as_str()) == ("contributor", role)
+        });
+        let mut names = credited(role, "contributor");
+        names.extend(added.map(|edit| edit.value.clone()));
+        facts.push((label, names.join(", ")));
+    }
+    facts.retain(|(_, value)| !value.is_empty());
+    facts
 }
 
 /// Names with the researched ones that are missing.
@@ -462,9 +474,9 @@ fn crumbs(page: &BookPage) -> String {
 }
 
 fn data(page: &BookPage, edition: &Edition, year: &str, about: &About) -> String {
-    let authors = page.authors.iter().map(|(number, name)| {
-        let url = format!("{SITE}/a/{number}/{}", page.code);
-        json!({ "@type": "Person", "name": name, "url": url })
+    let authors = page.authors.iter().map(|author| {
+        let url = (!author.link.is_empty()).then(|| format!("{SITE}{}", author.link));
+        json!({ "@type": "Person", "name": author.text, "url": url })
     });
     let series = page.series.as_ref().map(|series| {
         let url = format!("{SITE}{}", series.link);
@@ -501,7 +513,7 @@ fn data(page: &BookPage, edition: &Edition, year: &str, about: &About) -> String
     );
     let themes = ["theme", "tone"].iter().flat_map(|field| about.described(field));
     let themes = themes.map(|name| json!({ "@type": "Thing", "name": name }));
-    let isbns = page.printings.iter().map(|printing| printing.isbn);
+    let isbns = page.printings.iter().map(|printing| printing.isbn.as_str());
     let image = (!page.cover.is_empty()).then(|| format!("{SITE}{}", page.cover));
     let published = match year {
         "" => about.value("first_published").unwrap_or_default(),

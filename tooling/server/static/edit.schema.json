@@ -2,7 +2,7 @@
  "$schema": "https://json-schema.org/draft/2020-12/schema",
  "$id": "https://shlf.bid/edit.schema.json",
  "title": "Changes to the Shelf catalogue",
- "description": "A batch of changes to books (kind work), authors and new books. A change adds a value, replaces the old one, or with an empty value removes the old one.",
+ "description": "A batch of changes to books (kind work), authors, series, editions of a book and new books. A change adds a value, replaces the old one, or with an empty value removes the old one.",
  "type": "object",
  "additionalProperties": false,
  "required": [
@@ -20,6 +20,12 @@
      },
      {
       "$ref": "#/$defs/author"
+     },
+     {
+      "$ref": "#/$defs/series"
+     },
+     {
+      "$ref": "#/$defs/edition"
      },
      {
       "$ref": "#/$defs/new"
@@ -54,6 +60,7 @@
     "field": {
      "enum": [
       "title",
+      "author",
       "summary",
       "first_published",
       "series",
@@ -62,6 +69,7 @@
       "title_translation",
       "translator",
       "illustrator",
+      "contributor",
       "page_count",
       "main_character",
       "setting_place",
@@ -75,6 +83,7 @@
       "related_work",
       "link",
       "cover",
+      "merged_into",
       "other"
      ]
     },
@@ -129,6 +138,28 @@
        "language"
       ],
       "x-single": true
+     }
+    },
+    {
+     "if": {
+      "properties": {
+       "field": {
+        "const": "author"
+       }
+      }
+     },
+     "then": {
+      "properties": {
+       "value": {
+        "title": "Author",
+        "maxLength": 100
+       },
+       "detail": {
+        "title": "Number of the author",
+        "pattern": "^[1-9][0-9]*$"
+       }
+      },
+      "x-single": false
      }
     },
     {
@@ -301,6 +332,38 @@
         "maxLength": 100
        }
       },
+      "x-single": false
+     }
+    },
+    {
+     "if": {
+      "properties": {
+       "field": {
+        "const": "contributor"
+       }
+      }
+     },
+     "then": {
+      "properties": {
+       "value": {
+        "title": "Other contributor",
+        "maxLength": 100
+       },
+       "detail": {
+        "title": "What they did",
+        "enum": [
+         "editor",
+         "narrator",
+         "foreword",
+         "afterword",
+         "cover artist",
+         "photographer"
+        ]
+       }
+      },
+      "required": [
+       "detail"
+      ],
       "x-single": false
      }
     },
@@ -600,12 +663,30 @@
        "value": {
         "title": "Cover",
         "format": "image",
-        "pattern": "^[0-9a-f]{32}$"
+        "pattern": "^([0-9a-f]{32}|none)$"
        }
       },
       "required": [
        "language"
       ],
+      "x-single": true
+     }
+    },
+    {
+     "if": {
+      "properties": {
+       "field": {
+        "const": "merged_into"
+       }
+      }
+     },
+     "then": {
+      "properties": {
+       "value": {
+        "title": "Duplicate of",
+        "pattern": "^[1-9][0-9]*$"
+       }
+      },
       "x-single": true
      }
     },
@@ -672,6 +753,7 @@
       "missing_work",
       "link",
       "photo",
+      "merged_into",
       "other"
      ]
     },
@@ -1074,7 +1156,25 @@
        "value": {
         "title": "Photo",
         "format": "image",
-        "pattern": "^[0-9a-f]{32}$"
+        "pattern": "^([0-9a-f]{32}|none)$"
+       }
+      },
+      "x-single": true
+     }
+    },
+    {
+     "if": {
+      "properties": {
+       "field": {
+        "const": "merged_into"
+       }
+      }
+     },
+     "then": {
+      "properties": {
+       "value": {
+        "title": "Duplicate of",
+        "pattern": "^[1-9][0-9]*$"
        }
       },
       "x-single": true
@@ -1101,6 +1201,329 @@
        }
       },
       "x-single": false
+     }
+    }
+   ]
+  },
+  "series": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "kind",
+    "id",
+    "field",
+    "value"
+   ],
+   "properties": {
+    "kind": {
+     "const": "series"
+    },
+    "id": {
+     "type": "integer",
+     "minimum": 0,
+     "description": "The number of the first book of the series"
+    },
+    "field": {
+     "enum": [
+      "name",
+      "summary"
+     ]
+    },
+    "value": {
+     "type": "string",
+     "description": "Empty to remove the old value"
+    },
+    "old": {
+     "type": "string",
+     "description": "The value this replaces"
+    },
+    "detail": {
+     "type": "string"
+    },
+    "year": {
+     "type": [
+      "integer",
+      "null"
+     ],
+     "minimum": 1,
+     "maximum": 2100
+    },
+    "language": {
+     "type": "string",
+     "pattern": "^[a-z]{2,3}$",
+     "description": "Of titles, names, texts and covers"
+    },
+    "source": {
+     "type": "string",
+     "format": "uri",
+     "maxLength": 400,
+     "pattern": "^https://"
+    }
+   },
+   "allOf": [
+    {
+     "if": {
+      "properties": {
+       "field": {
+        "const": "name"
+       }
+      }
+     },
+     "then": {
+      "properties": {
+       "value": {
+        "title": "Name",
+        "maxLength": 300
+       }
+      },
+      "required": [
+       "language"
+      ],
+      "x-single": true
+     }
+    },
+    {
+     "if": {
+      "properties": {
+       "field": {
+        "const": "summary"
+       }
+      }
+     },
+     "then": {
+      "properties": {
+       "value": {
+        "title": "Description",
+        "format": "text",
+        "minLength": 20,
+        "maxLength": 4000
+       }
+      },
+      "required": [
+       "language"
+      ],
+      "x-single": true
+     }
+    }
+   ]
+  },
+  "edition": {
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "kind",
+    "id",
+    "field",
+    "value",
+    "edition"
+   ],
+   "properties": {
+    "kind": {
+     "const": "edition"
+    },
+    "id": {
+     "type": "integer",
+     "minimum": 0,
+     "description": "The number of the book"
+    },
+    "field": {
+     "enum": [
+      "isbn",
+      "year",
+      "publisher",
+      "format",
+      "pages",
+      "language",
+      "translator",
+      "narrator"
+     ]
+    },
+    "value": {
+     "type": "string",
+     "description": "Empty to remove the old value"
+    },
+    "old": {
+     "type": "string",
+     "description": "The value this replaces"
+    },
+    "detail": {
+     "type": "string"
+    },
+    "year": {
+     "type": [
+      "integer",
+      "null"
+     ],
+     "minimum": 1,
+     "maximum": 2100
+    },
+    "language": {
+     "type": "string",
+     "pattern": "^[a-z]{2,3}$",
+     "description": "Of titles, names, texts and covers"
+    },
+    "source": {
+     "type": "string",
+     "format": "uri",
+     "maxLength": 400,
+     "pattern": "^https://"
+    },
+    "edition": {
+     "type": "string",
+     "pattern": "^[0-9]{13}$",
+     "description": "The ISBN of the edition. An unknown one adds an edition to the book"
+    }
+   },
+   "allOf": [
+    {
+     "if": {
+      "properties": {
+       "field": {
+        "const": "isbn"
+       }
+      }
+     },
+     "then": {
+      "properties": {
+       "value": {
+        "title": "ISBN",
+        "pattern": "^[0-9]{13}$"
+       }
+      },
+      "x-single": true
+     }
+    },
+    {
+     "if": {
+      "properties": {
+       "field": {
+        "const": "year"
+       }
+      }
+     },
+     "then": {
+      "properties": {
+       "value": {
+        "title": "Year",
+        "pattern": "^[0-9]{4}$"
+       }
+      },
+      "x-single": true
+     }
+    },
+    {
+     "if": {
+      "properties": {
+       "field": {
+        "const": "publisher"
+       }
+      }
+     },
+     "then": {
+      "properties": {
+       "value": {
+        "title": "Publisher",
+        "maxLength": 300
+       }
+      },
+      "x-single": true
+     }
+    },
+    {
+     "if": {
+      "properties": {
+       "field": {
+        "const": "format"
+       }
+      }
+     },
+     "then": {
+      "properties": {
+       "value": {
+        "title": "Format",
+        "enum": [
+         "Hardcover",
+         "Paperback",
+         "Ebook",
+         "Audiobook",
+         "Comic",
+         "Mass market"
+        ]
+       }
+      },
+      "x-single": true
+     }
+    },
+    {
+     "if": {
+      "properties": {
+       "field": {
+        "const": "pages"
+       }
+      }
+     },
+     "then": {
+      "properties": {
+       "value": {
+        "title": "Pages",
+        "pattern": "^[1-9][0-9]{0,3}$"
+       }
+      },
+      "x-single": true
+     }
+    },
+    {
+     "if": {
+      "properties": {
+       "field": {
+        "const": "language"
+       }
+      }
+     },
+     "then": {
+      "properties": {
+       "value": {
+        "title": "Language",
+        "format": "language"
+       }
+      },
+      "x-single": true
+     }
+    },
+    {
+     "if": {
+      "properties": {
+       "field": {
+        "const": "translator"
+       }
+      }
+     },
+     "then": {
+      "properties": {
+       "value": {
+        "title": "Translator",
+        "maxLength": 100
+       }
+      },
+      "x-single": true
+     }
+    },
+    {
+     "if": {
+      "properties": {
+       "field": {
+        "const": "narrator"
+       }
+      }
+     },
+     "then": {
+      "properties": {
+       "value": {
+        "title": "Narrator",
+        "maxLength": 100
+       }
+      },
+      "x-single": true
      }
     }
    ]
@@ -1283,7 +1706,7 @@
        "value": {
         "title": "Cover",
         "format": "image",
-        "pattern": "^[0-9a-f]{32}$"
+        "pattern": "^([0-9a-f]{32}|none)$"
        }
       },
       "x-single": true

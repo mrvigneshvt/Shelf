@@ -12,12 +12,14 @@ import {
 } from '/s/common.029f2ed33732.js';
 
 const FIRST = {
-  work: ['title', 'summary', 'cover', 'first_published', 'series'],
+  work: ['title', 'author', 'summary', 'cover', 'first_published', 'series'],
   author: ['name', 'bio', 'photo', 'born', 'died'],
   new: ['title', 'author', 'language', 'summary', 'cover', 'first_published', 'isbn'],
 };
 const NEEDED = ['title', 'author', 'language'];
-const WRITTEN = ['title', 'summary', 'cover', 'name', 'bio'];
+const WRITTEN = ['title', 'summary', 'cover', 'name', 'bio', 'series'];
+const NO_IMAGE = 'none';
+const HIDDEN = ['merged_into'];
 const BATCH = 50;
 
 const main = document.querySelector('#edit');
@@ -59,7 +61,14 @@ const picture = (value, now) => {
   };
   const chooser = element('input', { type: 'file', accept: 'image/*' });
   chooser.onchange = () => take(chooser.files[0]);
-  const place = element('span', { className: 'picture' }, shown, chooser, state, input);
+  const none = button('This image is wrong, show none', () => {
+    const isNone = input.value === NO_IMAGE;
+    input.value = isNone ? value : NO_IMAGE;
+    shown.hidden = !isNone;
+    none.textContent = isNone ? 'This image is wrong, show none' : 'Keep the image';
+  }, 'quiet');
+  const extras = now ? [none] : [];
+  const place = element('span', { className: 'picture' }, shown, chooser, state, ...extras, input);
   place.ondragover = (event) => event.preventDefault();
   place.ondrop = (event) => {
     event.preventDefault();
@@ -92,12 +101,44 @@ const inputFor = (name, rule, value, image) => {
 
 const valueIn = (row, name) => row.querySelector(`[name=${name}]`)?.value.trim() ?? '';
 
+/** The name of an author, best one with a page, whose number the detail keeps. */
+const authorInputs = (before) => {
+  const name = element('input', { name: 'value', value: before.value, autocomplete: 'off', placeholder: 'Type a name and choose' });
+  const number = element('input', { type: 'hidden', name: 'detail', value: before.detail });
+  const list = element('div', { className: 'found' });
+  let timer;
+  name.oninput = () => {
+    number.value = '';
+    clearTimeout(timer);
+    timer = setTimeout(async () => {
+      const query = name.value.trim();
+      if (query.length < 2) return list.replaceChildren();
+      const { results } = await ask(`/api/v1/authors?q=${encodeURIComponent(query)}&limit=6`);
+      const choices = results.map(({ id, name: known, work_count: count }) => {
+        const choice = button(known, () => {
+          name.value = known;
+          number.value = id;
+          list.replaceChildren();
+        }, 'choice');
+        choice.append(element('small', {}, `${count} books`));
+        return choice;
+      });
+      list.replaceChildren(...choices);
+    }, 200);
+  };
+  return [element('div', { className: 'author' }, name, list), number];
+};
+
+/** What the inputs of a row say. Facts can have details the form does not show. */
+const stateOf = (row) => ['value', 'detail', 'year'].map((name) => valueIn(row, name)).join('\n');
+
 /** One value of a field, with what it was before. */
 const valueRow = (field, rule, edit = {}, image = undefined) => {
   const row = element('div', { className: 'value' });
   const before = { value: '', detail: '', year: '', ...edit };
-  const parts = [inputFor('value', rule.value, before.value, image)];
-  if (rule.detail) parts.push(labelled(rule.detail.title, inputFor('detail', rule.detail, before.detail)));
+  const isAuthor = rule.detail?.title === 'Number of the author';
+  const parts = isAuthor ? authorInputs(before) : [inputFor('value', rule.value, before.value, image)];
+  if (rule.detail && !isAuthor) parts.push(labelled(rule.detail.title, inputFor('detail', rule.detail, before.detail)));
   if (rule.required.includes('year')) {
     const year = { type: 'number', min: 1, max: 2100, name: 'year', value: before.year ?? '' };
     parts.push(labelled('Year', element('input', year)));
@@ -109,17 +150,16 @@ const valueRow = (field, rule, edit = {}, image = undefined) => {
     if (isGone && !before.value) row.remove();
   }, 'quiet');
   row.append(...parts, ...(isFixed ? [] : [remove]), element('p', { className: 'flaw' }));
-  return Object.assign(row, { field, before });
+  return Object.assign(row, { field, before, start: stateOf(row) });
 };
 
 const changeOf = (row, target) => {
-  const value = row.classList.contains('gone') ? '' : valueIn(row, 'value');
+  const isGone = row.classList.contains('gone');
+  const value = isGone ? '' : valueIn(row, 'value');
   const detail = value && valueIn(row, 'detail');
   const year = value && valueIn(row, 'year');
   const { before } = row;
-  const isSame =
-    value === before.value && detail === before.detail && `${year}` === `${before.year ?? ''}`;
-  if (isSame || (!value && !before.value)) return undefined;
+  if ((!isGone && stateOf(row) === row.start) || (!value && !before.value)) return undefined;
   const edit = { kind: target.kind, id: target.id, field: row.field, value };
   if (before.value) edit.old = before.value;
   if (detail) edit.detail = detail;
@@ -257,9 +297,10 @@ const fieldset = (kind, values, image) => {
       element('section', { className: 'field' }, heading, rows, ...(rule['x-single'] ? [] : [add])),
     );
   };
-  const filled = new Map([...rules.keys()].map((field) => [field, []]));
+  const listed = [...rules.keys()].filter((field) => !HIDDEN.includes(field));
+  const filled = new Map(listed.map((field) => [field, []]));
   for (const edit of values) filled.get(edit.field)?.push(edit);
-  const isShown = (field) => FIRST[kind].includes(field) || filled.get(field).length > 0;
+  const isShown = (field) => FIRST[kind].includes(field) || filled.get(field)?.length > 0;
   for (const field of [...FIRST[kind], ...rules.keys()]) {
     if (!isShown(field) || !filled.has(field)) continue;
     const edits = filled.get(field);
@@ -277,6 +318,91 @@ const fieldset = (kind, values, image) => {
   return element('div', {}, shown, element('h3', {}, 'Add more'), more);
 };
 
+const EDITION = ['year', 'publisher', 'format', 'pages', 'language', 'translator', 'narrator'];
+
+/** The editions of a book with an ISBN, each one opens on a click. */
+const editionList = (editions) => {
+  const rules = rulesOf('edition');
+  const list = element('div');
+  const show = ({ isbn, values }, isNew) => {
+    const overview = [values.year, values.publisher, values.format].filter(Boolean).join(' · ');
+    const fields = EDITION.map((field) => {
+      const rule = rules.get(field);
+      const value = values[field] ?? '';
+      const cell = labelled(rule.value.title, inputFor('value', rule.value, value));
+      return Object.assign(cell, { field, before: value });
+    });
+    const remove = button('This edition does not belong here', () => {
+      if (isNew) return card.remove();
+      const isGone = card.classList.toggle('gone');
+      remove.textContent = isGone ? 'Keep this edition' : 'This edition does not belong here';
+    }, 'quiet');
+    const card = element(
+      'details',
+      { className: 'printing', open: isNew },
+      element('summary', {}, element('b', {}, isbn), overview && ` · ${overview}`),
+      element('div', { className: 'cells' }, ...fields),
+      remove,
+      element('p', { className: 'flaw' }),
+    );
+    list.append(Object.assign(card, { isbn, fields, isNew }));
+  };
+  for (const edition of editions) show(edition, false);
+  const isbn = element('input', { placeholder: '9783161484100', inputMode: 'numeric', autocomplete: 'off' });
+  isbn.ariaLabel = 'ISBN of the new edition';
+  const problem = element('p', { className: 'flaw' });
+  const add = button('Add an edition', () => {
+    const digits = isbn.value.replace(/\D/g, '');
+    const isKnown = [...list.children].some((card) => card.isbn === digits);
+    problem.textContent = digits.length === 13 ? (isKnown ? 'This edition is listed above.' : '') : 'An ISBN has 13 digits.';
+    if (problem.textContent) return;
+    show({ isbn: digits, values: {} }, true);
+    isbn.value = '';
+  });
+  const section = element(
+    'section',
+    { className: 'field' },
+    element('h3', {}, `Editions (${editions.length})`),
+    list,
+    element('div', { className: 'value' }, isbn, add, problem),
+  );
+  return Object.assign(section, { cards: () => [...list.children] });
+};
+
+const editionChanges = (section, id, source) =>
+  section.cards().flatMap((card) => {
+    const { isbn, isNew } = card;
+    const base = { kind: 'edition', id, edition: isbn, ...(source && { source }) };
+    card.querySelector('.flaw').textContent = '';
+    if (card.classList.contains('gone')) {
+      return [[card, { ...base, field: 'isbn', value: '', old: isbn }]];
+    }
+    const changed = card.fields.flatMap((cell) => {
+      const { field, before } = cell;
+      const value = valueIn(cell, 'value');
+      return value === before ? [] : [{ ...base, field, value, ...(before && { old: before }) }];
+    });
+    if (isNew && !changed.length) throw new Error(`Please fill in something about ${isbn}.`);
+    return changed.map((edit) => [card, edit]);
+  });
+
+/** Says that this book or author is another one that stays. */
+const mergeBox = (target) => {
+  const kind = target.kind;
+  const chosen = element('p');
+  const box = element('details', { className: 'field' }, element('summary', {}, `Is this a duplicate of another ${kind === 'work' ? 'book' : 'author'}?`));
+  const pick = search('Which one should stay?', ({ id, label, author }) => {
+    box.into = id === target.id ? undefined : `${id}`;
+    const text = box.into ? `This page will lead to: ${[label, author].filter(Boolean).join(', ')} ` : 'Please choose another one.';
+    chosen.replaceChildren(text, ...(box.into ? [button('Undo', () => {
+      box.into = undefined;
+      chosen.replaceChildren();
+    }, 'quiet')] : []));
+  }, [kind]);
+  box.append(pick, chosen, element('p', { className: 'flaw' }));
+  return box;
+};
+
 const collected = (container, target, source) => {
   const rows = [...container.querySelectorAll('.value')];
   const found = rows.map((row) => [row, changeOf(row, target)]).filter(([, edit]) => edit);
@@ -291,7 +417,7 @@ const submit = async (found, page, name, note, status) => {
   try {
     const { links } = await sendBatch(edits, note);
     const rows = found.map(([row]) => ({
-      label: row.closest('.field')?.querySelector('h3').textContent.replace(' *', ''),
+      label: row.isbn ? `Edition ${row.isbn}` : (row.closest('.field')?.querySelector('h3')?.textContent.replace(' *', '') ?? 'Duplicate'),
       preview: row.querySelector('[name=value]')?.dataset.preview,
     }));
     remember(page || links?.[0] || '/edit', name, edits, rows);
@@ -313,6 +439,8 @@ const editPage = async (page) => {
   if (!kind) return start();
   const target = await ask(`/edits/page?kind=${kind}&id=${id}&language=${language}`);
   const fields = fieldset(kind, target.values, target.image);
+  const editions = kind === 'work' ? editionList(target.editions) : undefined;
+  const merge = kind === 'new' ? undefined : mergeBox(target);
   const choice = element('select', {}, ...target.languages.map((code) =>
     element('option', { value: code, selected: code === target.language }, languageName(code)),
   ));
@@ -322,16 +450,24 @@ const editPage = async (page) => {
     element('p', { className: 'sub' }, 'Change what is wrong, add what is missing. ', element('a', { href: target.link }, 'Back to the page')),
     ...(target.languages.length > 1 ? [labelled('Language of title, texts and cover', choice)] : []),
     fields,
-    ending((source, note, status) =>
-      submit(collected(fields, target, source), target.link, target.name, note, status),
-    ),
+    ...(editions ? [editions] : []),
+    ...(merge ? [merge] : []),
+    ending((source, note, status) => {
+      const found = collected(fields, target, source);
+      if (editions) found.push(...editionChanges(editions, target.id, source));
+      if (merge?.into) found.push([merge, { kind, id: target.id, field: 'merged_into', value: merge.into }]);
+      return submit(found, target.link, target.name, note, status);
+    }),
   );
 };
 
 const addBook = (title) => {
   const values = title ? [{ field: 'title', value: title }] : [];
   const fields = fieldset('new', values);
-  for (const row of fields.querySelectorAll('.value')) row.before.value = '';
+  for (const row of fields.querySelectorAll('.value')) {
+    row.before.value = '';
+    row.start = undefined;
+  }
   const known = element('p', { className: 'flaw' });
   const input = fields.querySelector('.value [name=value]');
   input.onchange = async () => {
@@ -363,6 +499,8 @@ const editSeries = async (page) => {
   const [, id, language] = page.match(/\/series\/(\d+)(?:\/(\w+))?/) ?? [];
   const series = await ask(`/edits/page?kind=series&id=${id}&language=${language ?? ''}`);
   const name = element('input', { value: series.name });
+  const text = element('textarea', { value: series.summary, rows: 4, placeholder: 'What the series is about, in your own words' });
+  const flaw = element('p', { className: 'flaw' });
   const list = element('div', { className: 'volumes' });
   const volume = ({ id: work, title, position }, isNew) => {
     const number = element('input', { type: 'number', min: 1, max: 999, value: position || '', ariaLabel: 'Number' });
@@ -376,22 +514,25 @@ const editSeries = async (page) => {
   main.replaceChildren(
     element('h1', {}, `Series: ${series.name}`),
     element('p', { className: 'sub' }, 'Number the books in reading order, add missing ones, remove wrong ones.'),
-    element('div', { className: 'editor' }, labelled('Name of the series', name)),
+    element('div', { className: 'editor' }, labelled(`Name of the series in ${languageName(series.language)}`, name), labelled('Description', text), flaw),
     list,
     add,
     ending(async (source, note, status) => {
-      const found = [...list.children].flatMap((row) => {
+      const base = { kind: 'series', id: series.id, language: series.language, ...(source && { source }) };
+      const texts = [['name', name.value.trim(), series.name], ['summary', text.value.trim(), series.summary]];
+      const found = texts.flatMap(([field, value, old]) =>
+        value === old ? [] : [[name.closest('.editor'), { ...base, field, value, ...(old && { old }) }]],
+      );
+      for (const row of list.children) {
         const isGone = row.classList.contains('gone');
         const detail = isGone ? '' : row.number.value;
-        const value = isGone ? '' : name.value.trim();
-        const isSame = !row.isNew && value === series.name && detail === `${row.position}`;
-        if (isSame) return [];
-        const edit = { kind: 'work', id: row.work, field: 'series', value };
+        if (!isGone && !row.isNew && detail === `${row.position}`) continue;
+        const edit = { kind: 'work', id: row.work, field: 'series', value: isGone ? '' : series.name, language: series.language };
         if (!row.isNew) edit.old = series.name;
         if (detail) edit.detail = detail;
         if (source) edit.source = source;
-        return [[row, edit]];
-      });
+        found.push([row, edit]);
+      }
       if (found.length > BATCH) return sendMany(found.map(([, edit]) => edit), note, status);
       return submit(found, page, series.name, note, status);
     }),

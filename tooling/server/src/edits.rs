@@ -21,16 +21,16 @@ use guard::Guard;
 pub use log::Changes;
 use log::{Entry, Suggestion, random_hex};
 use page::{Page, Reader, Source, normalized};
-pub use rules::NEW;
+pub use rules::{AUTHOR, EDITION, Edit, NEW, NO_IMAGE, ROLES, SERIES, WORK};
 use rules::{
-    Check, Edit, MAX_EDITS, MAX_SOURCES, NEEDED, OTHER, fields, is_image, is_single,
+    Check, MAX_EDITS, MAX_SOURCES, MERGED, NEEDED, OTHER, fields, is_image, is_single,
     is_written,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::{BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     env, fs, io,
     path::{Path, PathBuf},
     sync::Arc,
@@ -94,18 +94,27 @@ struct Batch {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "lowercase")]
 enum Decision {
-    /// Takes these edits of a suggestion, as amended, and drops the others.
-    Take {
-        batch: String,
-        edits: Vec<Edit>,
-    },
-    /// Drops everything of an editor.
-    Drop {
-        editor: String,
-    },
-    Undo {
-        batch: String,
-    },
+    /// Puts suggested changes on the pages, as amended.
+    Take(Vec<Taken>),
+    /// Rejects suggested changes.
+    Drop(Vec<Choice>),
+    Undo(String),
+}
+
+/// A change of a suggestion, by its place in it.
+#[derive(Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Choice {
+    batch: String,
+    index: usize,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Taken {
+    batch: String,
+    index: usize,
+    edit: Edit,
 }
 
 #[derive(Deserialize)]
@@ -354,6 +363,9 @@ async fn image(
 async fn accept_images(data: &Path, edits: &[Edit]) -> Result<(), Response> {
     let named = edits.iter().filter(|edit| !edit.value.is_empty());
     for edit in named.filter(|edit| ["cover", "photo"].contains(&edit.field.as_str())) {
+        if edit.value == NO_IMAGE {
+            continue;
+        }
         let waiting = uploads(data).join(format!("{}.jpg", edit.value));
         let Ok(jpeg) = fs::read(waiting) else { continue };
         let file = data.join("images").join(&edit.value);
@@ -380,7 +392,7 @@ async fn current(
         Ok(shelf) => shelf,
         Err(refusal) => return refusal,
     };
-    if wanted.kind == "series" {
+    if wanted.kind == SERIES {
         let series = series(&shelf, &wanted);
         return series.unwrap_or_else(|| {
             refused(refuse(StatusCode::NOT_FOUND, "There is no such series."))
@@ -393,7 +405,8 @@ async fn current(
         true => wanted.language,
         false => target.languages.first().cloned().unwrap_or_default(),
     };
-    let values = values(&shelf, &target, &language);
+    let values = values(&shelf, &target, &language, "");
+    let editions = editions(&shelf, &target);
     let body = json!({
         "kind": target.kind,
         "id": target.id,
@@ -403,10 +416,12 @@ async fn current(
         "link": target.link(&language),
         "image": target.image(&shelf, &language),
         "values": values,
+        "editions": editions,
     });
     answer(StatusCode::OK, body)
 }
 
+/// What the editor needs to change a whole series.
 fn series(shelf: &Shelf, wanted: &Wanted) -> Option<Response> {
     let books = &shelf.books;
     let group = books.group(wanted.id)?;
@@ -417,7 +432,31 @@ fn series(shelf: &Shelf, wanted: &Wanted) -> Option<Response> {
         json!({ "id": shelf.id(edition), "title": card.title, "position": position })
     });
     let volumes: Vec<Value> = volumes.collect();
-    Some(answer(StatusCode::OK, json!({ "name": series.name, "works": volumes })))
+    let language = books.code(edition.language);
+    let body = json!({
+        "id": series.id,
+        "name": series.name,
+        "summary": shelf.series_text(edition),
+        "language": language,
+        "works": volumes,
+    });
+    Some(answer(StatusCode::OK, body))
+}
+
+/// The editions of a book that have an ISBN, as edits that would set their values.
+fn editions(shelf: &Shelf, target: &Target) -> Vec<Value> {
+    if target.kind != WORK {
+        return Vec::new();
+    }
+    let group = shelf.books.group(target.id).expect("target is known");
+    let details = shelf.details(shelf.books.shown(group, None)).0;
+    let printings = shelf.printings(target.id, &details).into_iter();
+    let printings = printings.filter(|printing| !printing.isbn.is_empty());
+    let shown = printings.map(|printing| {
+        let values: BTreeMap<&str, &str> = printing.fields().collect();
+        json!({ "isbn": printing.isbn, "values": values })
+    });
+    shown.collect()
 }
 
 async fn submit(
@@ -481,14 +520,25 @@ fn saved<T>(written: io::Result<T>) -> Result<T, Response> {
     })
 }
 
-/// Puts edits on the pages.
 async fn publish(
     site: &Arc<Site>,
     shelf: &Shelf,
     batch: &str,
     editor: &str,
-    mut edits: Vec<Edit>,
+    edits: Vec<Edit>,
 ) -> Outcome {
+    let links = published(site, shelf, batch, editor, edits).await?;
+    Ok(answer(StatusCode::OK, json!({ "batch": batch, "links": links })))
+}
+
+/// Puts edits on the pages and answers the addresses of those.
+async fn published(
+    site: &Arc<Site>,
+    shelf: &Shelf,
+    batch: &str,
+    editor: &str,
+    mut edits: Vec<Edit>,
+) -> Result<BTreeSet<String>, Response> {
     let data = &site.directories.data;
     accept_images(data, &edits).await?;
     let first = log::next_number(&data.join(FILE));
@@ -507,7 +557,7 @@ async fn publish(
     saved(log::append(&site.directories.data.join(FILE), &entries))?;
     site.edits.added.notify_one();
     tokio::spawn(purge(site.clone(), links.iter().cloned().collect()));
-    Ok(answer(StatusCode::OK, json!({ "batch": batch, "links": links })))
+    Ok(links)
 }
 
 async fn queue(Extension(site): Extension<Arc<Site>>, headers: HeaderMap) -> Response {
@@ -518,7 +568,10 @@ async fn queue(Extension(site): Extension<Arc<Site>>, headers: HeaderMap) -> Res
         let described = |edit: &Edit| {
             let target = target(&shelf, &edit.kind, edit.id)?;
             let name = target.name(&shelf, &edit.language);
-            Some(json!({ "name": name, "link": target.link(&edit.language) }))
+            let image = target.image(&shelf, &edit.language);
+            let link = target.link(&edit.language);
+            let by = target.authors.first();
+            Some(json!({ "name": name, "link": link, "image": image, "by": by }))
         };
         let waiting = log::waiting(&data.join(QUEUE)).into_iter().map(|suggestion| {
             let about: Vec<_> = suggestion.edits.iter().map(described).collect();
@@ -559,37 +612,13 @@ async fn decided(site: &Arc<Site>, headers: &HeaderMap, body: &[u8]) -> Outcome 
     let _writing = site.edits.writing.lock().await;
     let data = &site.directories.data;
     let file = data.join(QUEUE);
-    let waiting = log::waiting(&file);
-    let mark = |batch: &str| json!({ "decided": batch, "added": crate::shelf::now() });
     match decision {
-        Decision::Take { batch, edits } => {
-            let Some(suggestion) = waiting.iter().find(|known| known.batch == batch)
-            else {
-                let reason = "This suggestion was decided already.";
-                return Err(refused(refuse(StatusCode::CONFLICT, reason)));
-            };
-            let mut taken = Batch { edits, note: String::new() };
-            if !taken.edits.is_empty() {
-                check_batch(site, &shelf, &mut taken, true)?;
-            }
-            let published = match taken.edits.is_empty() {
-                true => answer(StatusCode::OK, json!({ "links": [] })),
-                false => {
-                    publish(site, &shelf, &batch, &suggestion.editor, taken.edits).await?
-                }
-            };
-            saved(log::append(&file, &[mark(&batch)]))?;
-            Ok(published)
+        Decision::Take(taken) => take(site, &shelf, &file, taken).await,
+        Decision::Drop(dropped) => {
+            saved(log::decide(&file, dropped.iter().map(|it| (&*it.batch, it.index))))?;
+            Ok(answer(StatusCode::OK, json!({ "dropped": dropped.len() })))
         }
-        Decision::Drop { editor } => {
-            let theirs = waiting.iter().filter(|known| known.editor == editor);
-            let marks: Vec<Value> = theirs.map(|known| mark(&known.batch)).collect();
-            if !marks.is_empty() {
-                saved(log::append(&file, &marks))?;
-            }
-            Ok(answer(StatusCode::OK, json!({ "dropped": marks.len() })))
-        }
-        Decision::Undo { batch } => {
+        Decision::Undo(batch) => {
             let file = data.join(FILE);
             let entries = log::entries(&file);
             let undone = entries.iter().filter(|entry| entry.batch == batch);
@@ -603,6 +632,65 @@ async fn decided(site: &Arc<Site>, headers: &HeaderMap, body: &[u8]) -> Outcome 
             Ok(answer(StatusCode::OK, json!({ "undone": count })))
         }
     }
+}
+
+/// Takes what can be taken and says why the rest cannot. New books are taken as a whole.
+async fn take(
+    site: &Arc<Site>,
+    shelf: &Shelf,
+    file: &Path,
+    taken: Vec<Taken>,
+) -> Outcome {
+    let waiting = log::waiting(file);
+    let mut batches: BTreeMap<String, Vec<Taken>> = BTreeMap::new();
+    let mut errors = Vec::new();
+    let refusal = |place: &Choice, message: &str| json!({ "batch": place.batch, "index": place.index, "message": message });
+    for one in taken {
+        let suggestion = waiting.iter().find(|known| known.batch == one.batch);
+        if suggestion.is_some_and(|known| known.places.contains(&one.index)) {
+            batches.entry(one.batch.clone()).or_default().push(one);
+        } else {
+            let place = Choice { batch: one.batch, index: one.index };
+            errors.push(refusal(&place, "this was decided already"));
+        }
+    }
+    let mut count = 0;
+    let mut links = BTreeSet::new();
+    let decision = random_hex(6);
+    for (name, taken) in batches {
+        let places: Vec<Choice> = taken
+            .iter()
+            .map(|one| Choice { batch: one.batch.clone(), index: one.index })
+            .collect();
+        let edits = taken.into_iter().map(|one| one.edit).collect();
+        let mut batch = Batch { edits, note: String::new() };
+        let flaws = flaws(site, shelf, &mut batch, true);
+        let has_flaw = |at: usize| flaws.iter().any(|(index, _)| *index == at);
+        let is_broken = |edit: &Edit| {
+            let mut edits = batch.edits.iter().enumerate();
+            edits.any(|(at, other)| {
+                edit.kind == NEW
+                    && (&*other.kind, other.id) == (NEW, edit.id)
+                    && has_flaw(at)
+            })
+        };
+        errors.extend(flaws.iter().map(|(at, message)| refusal(&places[*at], message)));
+        let good = batch.edits.iter().zip(&places).enumerate();
+        let good = good.filter(|(at, (edit, _))| !has_flaw(*at) && !is_broken(edit));
+        let (edits, places): (Vec<Edit>, Vec<&Choice>) =
+            good.map(|(_, (edit, place))| (edit.clone(), place)).unzip();
+        if edits.is_empty() {
+            continue;
+        }
+        let sender = waiting.iter().find(|known| known.batch == name);
+        let editor = sender.map_or("", |known| &known.editor);
+        count += edits.len();
+        links.extend(published(site, shelf, &decision, editor, edits).await?);
+        saved(log::decide(file, places.iter().map(|it| (&*it.batch, it.index))))?;
+    }
+    let body =
+        json!({ "taken": count, "batch": decision, "links": links, "errors": errors });
+    Ok(answer(StatusCode::OK, body))
 }
 
 /// Lets Cloudflare forget changed pages once the server shows the changes.
@@ -641,6 +729,11 @@ impl Target {
         let books = &shelf.books;
         let wanted = books.language(language);
         match self.kind {
+            SERIES => {
+                let group = books.group(self.id).expect("target is known");
+                let edition = books.edition(books.shown(group, wanted));
+                shelf.series_of(edition).map_or("", |series| series.name)
+            }
             "author" => {
                 let index = books.author_of_number(self.id).expect("target is known");
                 shelf.author_name(index, wanted)
@@ -677,7 +770,11 @@ impl Target {
         if self.kind == NEW {
             return format!("/n/{}", self.id);
         }
-        let letter = if self.kind == "author" { "a" } else { "b" };
+        let letter = match self.kind {
+            AUTHOR => "a",
+            SERIES => "series",
+            _ => "b",
+        };
         let is_known = self.languages.iter().any(|known| known == language);
         let language = if is_known { language } else { &self.languages[0] };
         format!("/{letter}/{}/{language}", self.id)
@@ -690,6 +787,24 @@ impl Target {
 
 fn target(shelf: &Shelf, kind: &str, id: u32) -> Option<Target> {
     let books = &shelf.books;
+    if kind == EDITION {
+        return target(shelf, WORK, id);
+    }
+    if kind == SERIES {
+        let group = books.group(id)?;
+        let members = books.members(group).iter();
+        let members = members.map(|&member| books.edition(member));
+        let members = members.filter(|edition| edition.series().is_some());
+        let languages: Vec<String> =
+            members.map(|edition| books.code(edition.language).to_string()).collect();
+        return (!languages.is_empty()).then(|| Target {
+            kind: SERIES,
+            id: books.id(group),
+            names: Vec::new(),
+            authors: Vec::new(),
+            languages,
+        });
+    }
     let code = |language| books.code(language).to_string();
     if kind == NEW {
         let edits = || shelf.changes.about(NEW, id);
@@ -729,7 +844,7 @@ fn target(shelf: &Shelf, kind: &str, id: u32) -> Option<Target> {
     };
     for &member in books.members(group) {
         let (edition, card) = shelf.card(member);
-        let authors = shelf.authors(&card).into_iter();
+        let authors = shelf.credits(edition, &card).into_iter();
         target.names.push(card.title.to_string());
         target.authors.extend(authors.map(|(_, name)| name.to_string()));
         target.languages.push(code(edition.language));
@@ -738,7 +853,7 @@ fn target(shelf: &Shelf, kind: &str, id: u32) -> Option<Target> {
 }
 
 /// The values of a page that can be edited, as edits that would set them.
-fn values(shelf: &Shelf, target: &Target, language: &str) -> Vec<Edit> {
+fn values(shelf: &Shelf, target: &Target, language: &str, isbn: &str) -> Vec<Edit> {
     if target.kind == NEW {
         return shelf.changes.about(NEW, target.id).cloned().collect();
     }
@@ -756,6 +871,22 @@ fn values(shelf: &Shelf, target: &Target, language: &str) -> Vec<Edit> {
     };
     let name = target.name(shelf, language);
     let books = &shelf.books;
+    if target.kind == SERIES {
+        let group = books.group(target.id).expect("target is known");
+        let edition = books.edition(books.shown(group, books.language(language)));
+        let text = shelf.series_text(edition);
+        let known = [value("name", name), value("summary", text)];
+        return known.into_iter().filter(|edit| !edit.value.is_empty()).collect();
+    }
+    if !isbn.is_empty() {
+        let group = books.group(target.id).expect("target is known");
+        let details = shelf.details(books.shown(group, None)).0;
+        let printings = shelf.printings(target.id, &details);
+        let printing = printings.iter().find(|printing| printing.isbn == isbn);
+        let known = printing.into_iter().flat_map(|printing| printing.fields());
+        let own = printing.map(|printing| ("isbn", printing.isbn.as_str()));
+        return known.chain(own).map(|(field, text)| value(field, text)).collect();
+    }
     let (about, mut found) = match target.kind {
         "author" => {
             let index = books.author_of_number(target.id).expect("target is known");
@@ -786,13 +917,45 @@ fn values(shelf: &Shelf, target: &Target, language: &str) -> Vec<Edit> {
                 let position = Some(position).filter(|&position| position > 0);
                 let detail = position.map(|position| position.to_string());
                 let detail = detail.unwrap_or_default();
-                found.push(Edit { detail, ..value("series", series) });
+                let language = language.to_string();
+                found.push(Edit { detail, language, ..value(SERIES, series) });
+            }
+            let card = shelf.card(number).1;
+            found.extend(shelf.credits(edition, &card).into_iter().map(
+                |(index, name)| {
+                    let number =
+                        index.map(|index| shelf.author_number(index).to_string());
+                    let detail = number.unwrap_or_default();
+                    Edit { detail, ..value(AUTHOR, name) }
+                },
+            ));
+            let is_left = |field: &str, name: &str| {
+                !shelf.changes.removes(WORK, target.id, field, "", name)
+            };
+            for name in
+                details.translators.iter().filter(|name| is_left("translator", name))
+            {
+                found.push(value("translator", name));
+            }
+            for (role, name) in &details.contributors {
+                let field = match role.as_str() {
+                    "translator" | "illustrator" => role.as_str(),
+                    _ if ROLES.iter().any(|(known, _)| known == role) => "contributor",
+                    _ => continue,
+                };
+                if is_left(field, name) {
+                    let detail = if field == "contributor" { role } else { "" };
+                    found.push(Edit { detail: detail.into(), ..value(field, name) });
+                }
             }
             (shelf.facts.work(target.id), found)
         }
     };
     found.retain(|edit: &Edit| !edit.value.is_empty());
-    for field in fields(target.kind).filter(|field| !is_written(target.kind, field)) {
+    let own = [SERIES, AUTHOR];
+    let has_facts =
+        |field: &&str| !is_written(target.kind, field) && !own.contains(field);
+    for field in fields(target.kind).filter(has_facts) {
         let facts: Vec<Edit> = about
             .all(field)
             .map(|fact| Edit {
@@ -806,7 +969,16 @@ fn values(shelf: &Shelf, target: &Target, language: &str) -> Vec<Edit> {
             found.retain(|edit| edit.field != field);
         }
         let limit = if is_single(target.kind, field) { 1 } else { usize::MAX };
-        found.extend(facts.into_iter().take(limit));
+        for fact in facts.into_iter().take(limit) {
+            let is_same = |known: &Edit| {
+                known.field == fact.field
+                    && normalized(&known.value) == normalized(&fact.value)
+                    && known.year == fact.year
+            };
+            if !found.iter().any(is_same) {
+                found.push(fact);
+            }
+        }
     }
     found
 }
@@ -828,18 +1000,38 @@ fn check_batch(
         );
         return Err(refused((StatusCode::BAD_REQUEST, reason)));
     }
-    let mut errors = Vec::new();
-    let flaws: Vec<_> =
+    let flaws = flaws(site, shelf, batch, is_trusted).into_iter();
+    let errors =
+        flaws.map(|(index, message)| json!({ "index": index, "message": message }));
+    let errors: Vec<Value> = errors.collect();
+    match errors.is_empty() {
+        true => Ok(()),
+        false => {
+            Err(answer(StatusCode::UNPROCESSABLE_ENTITY, json!({ "errors": errors })))
+        }
+    }
+}
+
+/// What is wrong with which edits. Old ids become new ones.
+fn flaws(
+    site: &Site,
+    shelf: &Shelf,
+    batch: &mut Batch,
+    is_trusted: bool,
+) -> Vec<(usize, &'static str)> {
+    let mut found = Vec::new();
+    let new_flaws: Vec<_> =
         batch.edits.iter().map(|edit| new_book_flaw(shelf, &batch.edits, edit)).collect();
-    for (index, (edit, new_flaw)) in batch.edits.iter_mut().zip(flaws).enumerate() {
+    for (index, (edit, new_flaw)) in batch.edits.iter_mut().zip(new_flaws).enumerate() {
         let target = target(shelf, &edit.kind, edit.id);
         let is_image = ["cover", "photo"].contains(&edit.field.as_str());
-        let has_image = || has_image(&site.directories.data, &edit.value);
+        let has_image = || {
+            ["", NO_IMAGE].contains(&edit.value.as_str())
+                || has_image(&site.directories.data, &edit.value)
+        };
         let flaw = match &target {
             _ if edit.flaw().is_some() => edit.flaw(),
-            _ if is_image && !edit.value.is_empty() && !has_image() => {
-                Some("please choose the image again")
-            }
+            _ if is_image && !has_image() => Some("please choose the image again"),
             None if edit.kind == NEW && edit.id < UNNUMBERED => new_flaw,
             None => Some("there is no such book or author"),
             _ if !is_trusted && edit.needs_source() && edit.source.is_empty() => {
@@ -847,17 +1039,10 @@ fn check_batch(
             }
             Some(target) => pointless(shelf, edit, target),
         };
-        if let Some(message) = flaw {
-            errors.push(json!({ "index": index, "message": message }));
-        }
+        found.extend(flaw.map(|flaw| (index, flaw)));
         edit.id = target.map_or(edit.id, |target| target.id);
     }
-    match errors.is_empty() {
-        true => Ok(()),
-        false => {
-            Err(answer(StatusCode::UNPROCESSABLE_ENTITY, json!({ "errors": errors })))
-        }
-    }
+    found
 }
 
 /// What a new book lacks, told once at its title, or at the field that shows it is known.
@@ -894,8 +1079,21 @@ fn pointless(shelf: &Shelf, edit: &Edit, target: &Target) -> Option<&'static str
     if edit.field == OTHER {
         return None;
     }
+    if edit.field == MERGED && !edit.value.is_empty() {
+        let into = edit.value.parse().ok();
+        let into = into.and_then(|id| self::target(shelf, target.kind, id));
+        let is_other = into.as_ref().is_some_and(|into| into.id != target.id);
+        let is_circle = into.is_some_and(|into| {
+            shelf.changes.merged_into(target.kind, into.id) == Some(target.id)
+        });
+        let is_wrong = !is_other || is_circle;
+        return is_wrong.then_some("choose another book or author that stays");
+    }
+    if edit.kind == EDITION {
+        return pointless_edition(shelf, edit, target);
+    }
     let same = |one: &str, other: &str| normalized(one) == normalized(other);
-    let known = values(shelf, target, &edit.language);
+    let known = values(shelf, target, &edit.language, "");
     let mut known = known.iter().filter(|known| known.field == edit.field);
     let has_old = known.clone().any(|known| same(&known.value, &edit.old));
     if !edit.old.is_empty() && !has_old {
@@ -910,6 +1108,34 @@ fn pointless(shelf: &Shelf, edit: &Edit, target: &Target) -> Option<&'static str
             && (&known.detail, known.year) == (&edit.detail, edit.year)
     });
     is_known.then_some("this is on the page already")
+}
+
+fn pointless_edition(
+    shelf: &Shelf,
+    edit: &Edit,
+    target: &Target,
+) -> Option<&'static str> {
+    let known = values(shelf, target, "", &edit.edition);
+    let elsewhere = isbn_key(&edit.edition).and_then(|key| shelf.books.isbn(key));
+    let elsewhere = elsewhere.map(|number| shelf.id(shelf.books.edition(number)));
+    if known.is_empty() && elsewhere.is_some_and(|book| book != target.id) {
+        return Some("another book has this ISBN");
+    }
+    if edit.field == "isbn" {
+        let is_removal = edit.value.is_empty() && edit.old == edit.edition;
+        let is_flaw = !is_removal || known.is_empty();
+        return is_flaw
+            .then_some("an ISBN can only be removed, add a new edition instead");
+    }
+    let now = known.iter().find(|known| known.field == edit.field);
+    let now = now.map_or("", |known| &known.value);
+    if normalized(now) != normalized(&edit.old) {
+        return Some(match edit.old.is_empty() {
+            true => "there is a value already, change that one",
+            false => "the old value is not on the page any more",
+        });
+    }
+    (now == edit.value).then_some("this is on the page already")
 }
 
 /// Looks edits up at their sources, as far as a program can.

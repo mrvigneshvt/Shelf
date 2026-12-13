@@ -606,7 +606,7 @@ fn change(field: &str, old: &str, value: &str) -> Value {
 async fn only_the_key_opens_the_queue() {
     let test = Test::with_key();
     for key in ["", "wrong"] {
-        for body in [None, Some(br#"{"undo":{"batch":"x"}}"#.to_vec())] {
+        for body in [None, Some(br#"{"undo":"x"}"#.to_vec())] {
             let answer = test.editing(key, "/edits/queue", body).await;
             assert_eq!(answer.status, StatusCode::FORBIDDEN, "{}", answer.text);
         }
@@ -642,18 +642,37 @@ async fn suggestions_wait_and_edits_with_the_key_do_not() {
     let queue = test.queue().await;
     let waiting = &queue["waiting"][0];
     assert_eq!(waiting["note"], "Hello");
-    assert_eq!(waiting["about"][0], json!({ "name": "Dune", "link": "/b/12/en" }));
+    assert_eq!(
+        waiting["about"][0],
+        json!({ "name": "Dune", "link": "/b/12/en",
+        "image": "/b/12/en/160.avif", "by": "Frank Herbert" })
+    );
     let taken = json!([
         change("title", "Dune", "Dune: The Novel"),
         change("summary", "", summary),
     ]);
-    let take = json!({ "take": { "batch": waiting["batch"], "edits": taken } });
-    let (status, answer) = test.decide(take.clone()).await;
-    assert_eq!(status, 200, "{answer}");
-    assert_eq!(test.decide(take).await.0, 409, "decided twice");
+    let one = |index: usize| json!({ "batch": waiting["batch"], "index": index, "edit": taken[index] });
+    let take = json!({ "take": [one(0), one(1)] });
+    let (_, answer) = test.decide(take.clone()).await;
+    assert_eq!(
+        (&answer["taken"], &answer["errors"]),
+        (&json!(2), &json!([])),
+        "{answer}"
+    );
+    let (_, answer) = test.decide(take).await;
+    assert_eq!(answer["taken"], 0);
+    assert!(answer.to_string().contains("decided already"));
+    let left = test.queue().await["waiting"][0].clone();
+    assert_eq!(
+        (&left["places"], &left["edits"][0]["value"]),
+        (&json!([2]), &json!("Duncan Idaho"))
+    );
+    let drop = json!({ "drop": [{ "batch": waiting["batch"], "index": 2 }] });
+    assert_eq!(test.decide(drop).await.1["dropped"], 1);
+    assert_eq!(test.queue().await["waiting"], json!([]));
     let page = test.page("/b/12/en").await;
     assert!(page.contains("<h1>Dune: The Novel</h1>") && page.contains(summary));
-    assert!(!page.contains("Duncan Idaho"), "left out by the reviewer");
+    assert!(!page.contains("Duncan Idaho"), "rejected");
     let work = test.json("/api/v1/works/12").await;
     assert_eq!(
         (&work["title"], &work["description"]["text"]),
@@ -665,7 +684,7 @@ async fn suggestions_wait_and_edits_with_the_key_do_not() {
     assert_eq!(status, 200, "{answer}");
     test.reloaded().await;
     assert!(test.page("/b/12/en").await.contains("Emil Falk"));
-    let undo = json!({ "undo": { "batch": answer["batch"] } });
+    let undo = json!({ "undo": answer["batch"] });
     assert_eq!(test.decide(undo).await.1["undone"], 1);
     assert!(!test.page("/b/12/en").await.contains("Emil Falk"));
 }
@@ -689,6 +708,72 @@ async fn useless_suggestions_are_refused_with_a_reason() {
         assert!(answer.to_string().contains(reason), "{reason}: {answer}");
     }
     assert_eq!(test.queue().await["waiting"], json!([]));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn editions_credits_series_and_duplicates_can_be_edited() {
+    let test = Test::with_key();
+    let with = |edit: Value, more: Value| {
+        let mut edit = edit;
+        let more = more.as_object().unwrap().clone();
+        edit.as_object_mut().unwrap().extend(more);
+        edit
+    };
+    let isbn = "9783161484100";
+    let edition = |field: &str, value: &str| {
+        with(change(field, "", value), json!({ "kind": "edition", "edition": isbn }))
+    };
+    let english = json!({ "language": "en" });
+    let edits = json!([
+        edition("pages", "262"),
+        edition("publisher", "Harbour Press"),
+        edition("narrator", "Olaf Dahl"),
+        with(change("author", "", "J. K. Rowling"), json!({ "detail": "100" })),
+        with(change("contributor", "", "Mira Tollander"), json!({ "detail": "editor" })),
+        with(
+            change("series", "", "Desert Tales"),
+            json!({ "detail": "2", "language": "en" })
+        ),
+        change("cover", "", "none"),
+    ]);
+    let (status, answer) = test.edit(EDIT_KEY, edits).await;
+    assert_eq!(status, 200, "{answer}");
+    test.reloaded().await;
+    let page = test.page("/b/12/en").await;
+    for shown in ["262", "Harbour Press", isbn, "Read by Olaf Dahl", "Mira Tollander"] {
+        assert!(page.contains(shown), "{shown}");
+    }
+    assert!(page.contains("Desert Tales #2") && page.contains("J. K. Rowling</a>"));
+    assert!(!page.contains("/b/12/en/320.avif"), "the wrong cover is gone");
+    assert!(!test.page("/b/12/sv").await.contains("Desert Tales"), "another language");
+    assert!(test.page("/a/100/en").await.contains("/b/12/en"), "a book of the author");
+    assert_eq!(test.redirect(&format!("/isbn/{isbn}")).await.1, "/b/12");
+
+    let series = |field: &str, value: &str| {
+        let series = json!({ "kind": "series", "id": 10 });
+        with(with(change(field, "", value), series), english.clone())
+    };
+    let page = test.json("/edits/page?kind=series&id=10&language=en").await;
+    let name = page["name"].as_str().unwrap();
+    let renamed = with(series("name", "The Wizard Books"), json!({ "old": name }));
+    let text = "Seven years at a school for wizards.";
+    let (status, answer) =
+        test.edit(EDIT_KEY, json!([renamed, series("summary", text)])).await;
+    assert_eq!(status, 200, "{answer}");
+    test.reloaded().await;
+    let page = test.page("/series/10/en").await;
+    assert!(page.contains("<h1>The Wizard Books</h1>") && page.contains(text));
+
+    assert_eq!(
+        test.edit(EDIT_KEY, json!([change("merged_into", "", "12")])).await.0,
+        422
+    );
+    let merge = with(change("merged_into", "", "12"), json!({ "id": 13 }));
+    let (status, answer) = test.edit(EDIT_KEY, json!([merge])).await;
+    assert_eq!(status, 200, "{answer}");
+    test.reloaded().await;
+    assert_eq!(test.redirect("/b/13/en").await.1, "/b/12");
+    assert!(!test.page("/s?q=foundation").await.contains("/b/13/"));
 }
 
 fn png() -> Vec<u8> {
@@ -732,8 +817,12 @@ async fn new_books_have_a_page_with_their_cover_once_accepted() {
     let (status, answer) = test.edit("", book).await;
     assert_eq!(status, 200, "{answer}");
     let waiting = test.queue().await["waiting"][0].clone();
-    let take = json!({ "batch": waiting["batch"], "edits": waiting["edits"] });
-    let (_, answer) = test.decide(json!({ "take": take })).await;
+    let edits = waiting["edits"].as_array().unwrap().iter().enumerate();
+    let taken = edits.map(|(index, edit)| {
+        json!({ "batch": waiting["batch"], "index": index, "edit": edit })
+    });
+    let taken: Vec<Value> = taken.collect();
+    let (_, answer) = test.decide(json!({ "take": taken })).await;
     assert_eq!(answer["links"], json!(["/n/1001"]), "{answer}");
     let page = test.page("/n/1001").await;
     assert!(page.contains("<h1>The Harbour</h1>") && page.contains(&shown));
