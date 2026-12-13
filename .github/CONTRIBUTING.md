@@ -804,6 +804,7 @@ Wikidata, votes or shared authority (refused, not merged) and per-language join 
 <tr><th width="1%">Path</th><th width="1%">Role</th></tr>
 <tr><td><code>android/</code></td><td>App</td></tr>
 <tr><td><code>tooling/builder/</code></td><td>Catalogue builder (Rust)</td></tr>
+<tr><td><code>tooling/suggest.mjs</code></td><td>Sends many changes and images to the review queue of <code>shlf.bid</code> from a JSON file, without the key</td></tr>
 <tr><td><code>tooling/server/</code></td><td>Website, book pages, API, AVIF covers at <code>shlf.bid</code> (<a href="../tooling/server/README.md">README</a>)</td></tr>
 <tr><td><code>tooling/qa/</code></td><td>Matching and search eval sets</td></tr>
 <tr><td><code>tooling/</code></td><td>Screenshots, thumbnail, translation, promo, scanner model</td></tr>

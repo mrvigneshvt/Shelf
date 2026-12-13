@@ -1,4 +1,4 @@
-import { ask, celebrate, element, key, languageName } from '/s/common.575e08b03d6f.js';
+import { ask, celebrate, element, key, languageName, signedIn } from '/s/common.029f2ed33732.js';
 
 const main = document.querySelector('#review');
 const decide = (decision) => ask('/edits/queue', JSON.stringify(decision));
@@ -103,6 +103,7 @@ const show = async () => {
   const order = ({ checks }) => checks.filter((check) => check === 'doubtful').length;
   waiting.sort((one, other) => order(one) - order(other));
   main.replaceChildren(
+    signedIn(),
     element('h1', {}, waiting.length ? `${waiting.length} waiting` : 'All done'),
     ...waiting.map(card),
     element('h2', {}, 'Recently changed'),
@@ -110,4 +111,6 @@ const show = async () => {
   );
 };
 
-show().catch((error) => main.append(element('p', { className: 'flaw' }, error.message)));
+show().catch((error) => {
+  main.append(...(key ? [signedIn()] : []), element('p', { className: 'flaw' }, error.message));
+});

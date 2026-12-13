@@ -6,12 +6,29 @@ if (address.has('key')) {
 }
 
 export const parameters = address;
+
+/** A link with a key that is opened while the page is open signs in too. */
+addEventListener('hashchange', () => {
+  if (new URLSearchParams(location.hash.slice(1)).has('key')) location.reload();
+});
+
 export const key = localStorage.editKey ?? '';
 
 export const element = (tag, properties = {}, ...children) => {
   const made = Object.assign(document.createElement(tag), properties);
   made.append(...children.filter((child) => child !== undefined));
   return made;
+};
+
+/** For those with the key: that this browser has it, and how to forget it. */
+export const signedIn = () => {
+  const forget = element('button', { type: 'button', className: 'quiet' }, 'Sign out');
+  forget.onclick = () => {
+    localStorage.removeItem('editKey');
+    location.reload();
+  };
+  const review = element('a', { href: '/review' }, 'Review suggestions');
+  return element('p', { className: 'muted' }, 'Signed in as reviewer. ', review, ' ', forget);
 };
 
 const names = new Intl.DisplayNames(['en'], { type: 'language' });

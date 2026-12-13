@@ -8,7 +8,8 @@ import {
   parameters,
   sendBatch,
   sendImage,
-} from '/s/common.575e08b03d6f.js';
+  signedIn,
+} from '/s/common.029f2ed33732.js';
 
 const FIRST = {
   work: ['title', 'summary', 'cover', 'first_published', 'series'],
@@ -222,6 +223,7 @@ const start = () => {
     open(`page=${kind === 'author' ? `/a/${id}` : `/b/${id}/${language}`}`);
   const sent = own.all().reverse().slice(0, 10);
   main.replaceChildren(
+    ...(key ? [signedIn()] : []),
     element('h1', {}, 'Improve the library'),
     element('p', { className: 'sub' }, 'Fix a mistake, write a description, add a cover. No account needed.'),
     search('Which book or author?', choose),
@@ -230,7 +232,6 @@ const start = () => {
       { className: 'actions' },
       button('Add a missing book', () => open('new=')),
       button('Change many at once', () => open('many=')),
-      ...(key ? [element('a', { className: 'button', href: '/review' }, 'Review suggestions')] : []),
     ),
   );
   if (!sent.length) return;

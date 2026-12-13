@@ -1,4 +1,4 @@
-import { ask, celebrate, element, own } from '/s/common.575e08b03d6f.js';
+import { ask, celebrate, element, own } from '/s/common.029f2ed33732.js';
 
 const page = document.querySelector('main[data-page]');
 const [, letter, id] = page?.dataset.page.match(/\/([abn])\/(\d+)/) ?? [];
