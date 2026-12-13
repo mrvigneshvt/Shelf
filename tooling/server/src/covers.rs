@@ -1,4 +1,4 @@
-use crate::{Loaded, Site, not_found};
+use crate::{Loaded, Site, not_found, random_number};
 use axum::{
     body::Bytes,
     http::{StatusCode, header},
@@ -9,7 +9,7 @@ use bookinfo::offline::{
     isbn::{isbn10, isbn13},
     library::is_open_library,
 };
-use image::{DynamicImage, GrayImage, imageops::FilterType};
+use image::{DynamicImage, GrayImage, ImageReader, Limits, imageops::FilterType};
 use ravif::{BitDepth, Encoder, Img};
 use reqwest::{Client, redirect};
 use rgb::FromSlice;
@@ -17,6 +17,7 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::HashMap,
     fs,
+    io::{self, Cursor},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::Duration,
@@ -27,7 +28,7 @@ use tokio::{
         mpsc::{Receiver, Sender, channel},
     },
     task::{JoinSet, spawn_blocking},
-    time::sleep,
+    time::{sleep, timeout},
 };
 
 const USER_AGENT: &str = "Shelf (https://github.com/tn3w/Shelf)";
@@ -40,6 +41,11 @@ const TIMEOUT: Duration = Duration::from_secs(6);
 const HEAD_START: Duration = Duration::from_millis(400);
 const COVERS_AT_ONCE: usize = 128;
 const ENCODERS: usize = 3;
+const DECODERS: usize = 4;
+const MAX_WAIT: Duration = Duration::from_secs(10);
+const MAX_DECODED_BYTES: u64 = 64 << 20;
+const MAX_RATIO: u32 = 4;
+const MIN_FREE_SHARE: u64 = 10;
 const MAX_WAITING_SIZES: usize = 128;
 const MAX_REDIRECTS: usize = 5;
 const DOWNLOAD_BYTES: std::ops::RangeInclusive<usize> = 1000..=8 << 20;
@@ -73,6 +79,7 @@ pub struct Covers {
     client: Client,
     running: Mutex<HashMap<PathBuf, Waiting>>,
     places: Semaphore,
+    decoders: Arc<Semaphore>,
     encoders: Arc<Semaphore>,
     others: Sender<(PathBuf, DynamicImage)>,
 }
@@ -215,6 +222,7 @@ impl Covers {
             client,
             running: Mutex::default(),
             places: Semaphore::new(COVERS_AT_ONCE),
+            decoders: Arc::new(Semaphore::new(DECODERS)),
             encoders,
             others,
         }
@@ -283,13 +291,14 @@ impl Covers {
             }
         }
 
-        let _place = self.places.acquire().await;
+        let place = timeout(MAX_WAIT, self.places.acquire()).await;
+        let _place = place.map_err(|_| Failure::Unavailable)?;
         if let Ok(image) = tokio::fs::read(file(width)).await {
             return Ok(image.into());
         }
         let others = shape.widths().iter().copied().filter(|&other| other != width);
         let files = [width].into_iter().chain(others).map(|width| (width, file(width)));
-        let image = match self.download(sources).await {
+        let image = match self.download(sources, shape).await {
             Ok(image) => self.encoded(image, shape, files.collect()).await,
             Err(failure) => Err(failure),
         };
@@ -304,15 +313,19 @@ impl Covers {
     }
 
     /// The image from the best group that has one. Groups start one after the other.
-    async fn download(&self, sources: Vec<Vec<String>>) -> Result<DynamicImage, Failure> {
+    async fn download(
+        &self,
+        sources: Vec<Vec<String>>,
+        shape: Shape,
+    ) -> Result<DynamicImage, Failure> {
         let mut pending: Vec<usize> = sources.iter().map(Vec::len).collect();
         let mut running = JoinSet::new();
         for (group, addresses) in sources.into_iter().enumerate() {
             for address in addresses {
-                let client = self.client.clone();
+                let (client, decoders) = (self.client.clone(), self.decoders.clone());
                 running.spawn(async move {
                     sleep(HEAD_START * group as u32).await;
-                    (group, fetch(&client, &address).await)
+                    (group, fetch(&client, &address, shape, decoders).await)
                 });
             }
         }
@@ -385,7 +398,12 @@ async fn encode_in_background(
     }
 }
 
-async fn fetch(client: &Client, address: &str) -> Result<DynamicImage, Failure> {
+async fn fetch(
+    client: &Client,
+    address: &str,
+    shape: Shape,
+    decoders: Arc<Semaphore>,
+) -> Result<DynamicImage, Failure> {
     let unavailable = |_| Failure::Unavailable;
     let response = client.get(address).send().await.map_err(unavailable)?;
     let status = response.status();
@@ -402,11 +420,16 @@ async fn fetch(client: &Client, address: &str) -> Result<DynamicImage, Failure> 
         let cover = covers.filter_map(|cover| cover.as_u64()).find(|&cover| cover > 0);
         let cover = cover.ok_or(Failure::Missing)?;
         let address = format!("https://covers.openlibrary.org/b/id/{cover}-L.jpg");
-        return Box::pin(fetch(client, &address)).await;
+        return Box::pin(fetch(client, &address, shape, decoders)).await;
     }
     let bytes = response.bytes().await.map_err(unavailable)?;
-    let image = spawn_blocking(move || decode(&bytes)).await;
-    image.ok().flatten().ok_or(Failure::Missing)
+    let permit = decoders.acquire_owned().await;
+    let image = spawn_blocking(move || {
+        let _permit = permit;
+        let largest = *shape.widths().last()?;
+        Some(scaled(&decode(&bytes)?, shape, largest))
+    });
+    image.await.ok().flatten().ok_or(Failure::Missing)
 }
 
 fn decode(bytes: &[u8]) -> Option<DynamicImage> {
@@ -417,8 +440,16 @@ fn decode(bytes: &[u8]) -> Option<DynamicImage> {
     if is_placeholder || !DOWNLOAD_BYTES.contains(&bytes.len()) {
         return None;
     }
-    let image = without_borders(image::load_from_memory(bytes).ok()?);
-    let is_usable = image.width() >= MIN_SIDE
+    let mut limits = Limits::default();
+    limits.max_alloc = Some(MAX_DECODED_BYTES);
+    let mut reader = ImageReader::new(Cursor::new(bytes)).with_guessed_format().ok()?;
+    reader.limits(limits);
+
+    let image = without_borders(reader.decode().ok()?);
+    let (shorter, longer) =
+        (image.width().min(image.height()), image.width().max(image.height()));
+    let is_usable = longer <= shorter * MAX_RATIO
+        && image.width() >= MIN_SIDE
         && image.height() >= MIN_SIDE
         && contrast(&image.to_luma8()) >= MIN_CONTRAST;
     is_usable.then_some(image)
@@ -483,14 +514,24 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 fn store(file: &Path, content: &[u8]) {
-    let partial = file.with_extension("part");
+    let partial = file.with_extension(format!("{:x}.part", random_number()));
     let directory = file.parent().expect("file in a directory");
     let stored = fs::create_dir_all(directory)
+        .and_then(|()| require_free_space(directory))
         .and_then(|()| fs::write(&partial, content))
         .and_then(|()| fs::rename(&partial, file));
     if let Err(error) = stored {
+        let _ = fs::remove_file(partial);
         eprintln!("cannot store {}: {error}", file.display());
     }
+}
+
+fn require_free_space(directory: &Path) -> io::Result<()> {
+    let disk = rustix::fs::statvfs(directory)?;
+    if disk.f_bavail < disk.f_blocks / MIN_FREE_SHARE {
+        return Err(io::Error::other("the disk is nearly full"));
+    }
+    Ok(())
 }
 
 fn is_recent(file: &Path, lifetime: Duration) -> bool {
@@ -503,7 +544,6 @@ mod tests {
     use super::*;
     use bookinfo::offline::isbn::isbn_key;
     use image::{ImageFormat, Rgb, RgbImage};
-    use std::io::Cursor;
 
     fn png(image: &RgbImage) -> Vec<u8> {
         let mut bytes = Cursor::new(Vec::new());
@@ -523,6 +563,10 @@ mod tests {
         assert!(decode(&png(&flat)).is_none());
         assert!(decode(&png(&gradient(50, 50))).is_none());
         assert!(decode(b"<html>not an image</html>").is_none());
+
+        let huge = png(&RgbImage::new(5000, 5000));
+        assert!(huge.len() > *DOWNLOAD_BYTES.start() && decode(&huge).is_none());
+        assert!(decode(&png(&gradient(100, 500))).is_none());
 
         let mut scan = RgbImage::from_pixel(200, 300, Rgb([255, 255, 255]));
         for (x, y, pixel) in gradient(160, 260).enumerate_pixels() {
@@ -610,5 +654,35 @@ mod tests {
         let later = covers.image(sources(), Shape::Book, 160).await;
         assert!(matches!(later, Err(Failure::Unavailable)));
         let _ = fs::remove_dir_all(directory);
+    }
+
+    #[test]
+    fn failed_writes_leave_no_partial_file() {
+        let directory =
+            std::env::temp_dir().join(format!("failed-covers-{}", std::process::id()));
+        let file = directory.join("cover.160.avif");
+        fs::create_dir_all(file.join("in the way")).unwrap();
+        store(&file, b"cover");
+        assert_eq!(fs::read_dir(&directory).unwrap().count(), 1);
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn simultaneous_writers_never_expose_a_partial_file() {
+        let directory =
+            std::env::temp_dir().join(format!("stored-covers-{}", std::process::id()));
+        let file = directory.join("cover.160.avif");
+        let content = vec![7; 100_000];
+        store(&file, &content);
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(|| (0..200).for_each(|_| store(&file, &content)));
+            }
+            for _ in 0..2000 {
+                assert!(fs::read(&file).unwrap() == content);
+            }
+        });
+        assert_eq!(fs::read_dir(&directory).unwrap().count(), 1);
+        fs::remove_dir_all(directory).unwrap();
     }
 }
