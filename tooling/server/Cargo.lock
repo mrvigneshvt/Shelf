@@ -322,9 +322,9 @@ dependencies = [
 
 [[package]]
 name = "bookinfo"
-version = "1.1.1"
+version = "1.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "560a99ebe4cdbb023a41daa5e81b67bf1df53118dd8ebcfba149a625a6cf96c8"
+checksum = "a9d67ad2ad32a605a0d93ef900fb4150b2a2cf566c31dac20c470e326e4f1f8b"
 dependencies = [
  "bytemuck",
  "flate2",
