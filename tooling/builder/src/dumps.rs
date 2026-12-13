@@ -1769,9 +1769,8 @@ mod tests {
 
     #[test]
     fn pen_names_of_several_people_are_authors_and_committees_are_not() {
-        let author = |name: &str| {
-            serde_json::json!({"entity_type": "org", "personal_name": name})
-        };
+        let author =
+            |name: &str| serde_json::json!({"entity_type": "org", "personal_name": name});
         assert!(!is_corporate(&author("James S. A. Corey")));
         assert!(is_corporate(&author("")));
         assert!(!is_corporate(&serde_json::json!({"name": "Franz Kafka"})));
