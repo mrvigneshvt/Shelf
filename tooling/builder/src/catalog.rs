@@ -1675,7 +1675,7 @@ fn tidy_title(title: &str) -> String {
     title.strip_suffix('.').filter(|_| dotted).unwrap_or(title).to_string()
 }
 
-/// `Veiller Sur Elle` → `Veiller sur elle`, for titles with every word capitalized.
+/// `Marcher Sur Elle` → `Marcher sur elle`, for titles with every word capitalized.
 fn with_small_words(title: &str, code: &str) -> String {
     let small = SMALL_WORDS.iter().find(|(known, _)| *known == code);
     let is_capitalized = |word: &str| {
@@ -2827,42 +2827,42 @@ mod tests {
     #[test]
     fn tally_keeps_the_article_reprints_drop() {
         let ballots = |articles: usize| {
-            let named = |spelling| ("trial".to_string(), spelling, 0);
-            let mut ballots = vec![named("Trial"); 10 - articles];
-            ballots.extend(vec![named("The Trial"); articles]);
+            let named = |spelling| ("harbour".to_string(), spelling, 0);
+            let mut ballots = vec![named("Harbour"); 10 - articles];
+            ballots.extend(vec![named("The Harbour"); articles]);
             ballots
         };
-        assert_eq!(tally(ballots(3)).unwrap().spelling, "The Trial");
-        assert_eq!(tally(ballots(1)).unwrap().spelling, "Trial");
+        assert_eq!(tally(ballots(3)).unwrap().spelling, "The Harbour");
+        assert_eq!(tally(ballots(1)).unwrap().spelling, "Harbour");
     }
 
     #[test]
     fn words_two_languages_share_do_not_make_a_title_foreign() {
         let foreign = |title, code| is_foreign_title(title, crate::language_index(code));
         for (title, code) in [
-            ("Moon over Manifest", "en"),
-            ("Es geht uns gut", "de"),
-            ("Sanning eller konsekvens", "sv"),
-            ("Il teatro indiano antico", "it"),
-            ("Da Terra para a Lua", "pt"),
-            ("Werkwoorden in de Bijbel", "nl"),
+            ("Bridge over Water", "en"),
+            ("Es regnet heute Nacht", "de"),
+            ("Sommar eller vinter", "sv"),
+            ("Il giardino segreto", "it"),
+            ("Cartas para Ana", "pt"),
+            ("Wandelen in Utrecht", "nl"),
         ] {
             assert!(!foreign(title, code), "{title}");
         }
-        assert!(foreign("The Man in the Moon", "de"));
-        assert!(foreign("Banking on Him", "it"));
-        assert!(foreign("Die Frage der Anlage", "sv"));
+        assert!(foreign("The Cat in the Garden", "de"));
+        assert!(foreign("Waiting on Him", "it"));
+        assert!(foreign("Die Farbe der Nacht", "sv"));
     }
 
     #[test]
     fn function_words_are_small_where_only_names_are_capitalized() {
-        assert_eq!(with_small_words("Veiller Sur Elle", "fr"), "Veiller sur elle");
-        assert_eq!(with_small_words("Le Rêve Du Jaguar", "fr"), "Le Rêve du Jaguar");
+        assert_eq!(with_small_words("Marcher Sur Elle", "fr"), "Marcher sur elle");
+        assert_eq!(with_small_words("Le Jardin Du Voisin", "fr"), "Le Jardin du Voisin");
         assert_eq!(with_small_words("Ida: Una Vida", "es"), "Ida: Una Vida");
         for (title, code) in [
             ("Viaje a Los Angeles", "es"),
-            ("Of Mice And Men", "en"),
-            ("VAINCRE LE TERRORISME PAR LE CIVISME", "fr"),
+            ("Of Cats And Dogs", "en"),
+            ("MARCHER DANS LE JARDIN", "fr"),
         ] {
             assert_eq!(with_small_words(title, code), title);
         }
@@ -2870,8 +2870,8 @@ mod tests {
 
     #[test]
     fn marketing_labels_are_not_part_of_a_title() {
-        let title = "The Twenty-Seventh City (Bestselling Backlist)";
-        assert_eq!(tidy_title(title), "The Twenty-Seventh City");
+        let title = "The Quiet Harbour (Bestselling Backlist)";
+        assert_eq!(tidy_title(title), "The Quiet Harbour");
     }
 
     #[test]

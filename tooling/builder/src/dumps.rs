@@ -1882,9 +1882,9 @@ mod tests {
     fn pen_names_of_several_people_are_authors_and_committees_are_not() {
         let author =
             |name: &str| serde_json::json!({"entity_type": "org", "personal_name": name});
-        assert!(!is_corporate(&author("James S. A. Corey")));
+        assert!(!is_corporate(&author("A. B. Penname")));
         assert!(is_corporate(&author("")));
-        assert!(!is_corporate(&serde_json::json!({"name": "Franz Kafka"})));
+        assert!(!is_corporate(&serde_json::json!({"name": "Anna Berg"})));
     }
 
     #[test]
@@ -1916,18 +1916,18 @@ mod tests {
             format!("/type/author\t/authors/OL{id}A\t1\t2026-11-30\t{author}\n")
         };
         let lines = [
-            line(1, "Bram Stoker", "1847", "Q1"),
-            line(2, "Bram Stoker", "", ""),
-            line(3, "Naoki Matayoshi", "1980", "Q2"),
-            line(4, "Matayoshi Naoki", "", "Q2"),
-            line(5, "John Murray", "1778", "Q3"),
-            line(6, "John Murray", "1841", ""),
-            line(7, "John Murray", "", ""),
+            line(1, "Emil Falk", "1847", "Q1"),
+            line(2, "Emil Falk", "", ""),
+            line(3, "Taro Yamada", "1980", "Q2"),
+            line(4, "Yamada Taro", "", "Q2"),
+            line(5, "John Holm", "1778", "Q3"),
+            line(6, "John Holm", "1841", ""),
+            line(7, "John Holm", "", ""),
             line(8, "Jane Roe", "1950", ""),
             line(9, "Jane Roe", "", ""),
-            line(10, "Michael Morpurgo", "", "Q1"),
-            line(11, "D. R. Davies", "1889", "Q4"),
-            line(12, "R. D. Davies", "", ""),
+            line(10, "Peter Vik", "", "Q1"),
+            line(11, "D. R. Lund", "1889", "Q4"),
+            line(12, "R. D. Lund", "", ""),
         ];
         write_dump(&directory, "authors", &lines);
         let authors = authors(&directory.to_string_lossy(), &Redirects::default());

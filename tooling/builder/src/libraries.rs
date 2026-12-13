@@ -1314,7 +1314,7 @@ pub fn name_key(name: &str) -> String {
 }
 
 /// Two spellings of one surname after the same given names, as in
-/// `Yann Queffélec, Yann Queffbelec`.
+/// `Jean Montclairé, Jean Montclairre`.
 pub fn is_misspelt(name: &str, other: &str) -> bool {
     let [name, other] = [name, other].map(|name| tokenize(&folded(name)));
     let (Some((last, given)), Some((other_last, other_given))) =
@@ -1343,7 +1343,7 @@ pub fn writer_key(name: &str) -> String {
 }
 
 /// Whether two names can be one person's: the same surname and initial, or the written out
-/// words of one in the other (`Dekker Ted`, `Ted Dekker`).
+/// words of one in the other (`Berg Anna`, `Anna Berg`).
 pub fn names_agree(name: &str, other: &str) -> bool {
     let [own, others] = [name, other].map(|name| {
         let mut words = tokenize(&folded(name));
@@ -2852,39 +2852,39 @@ mod tests {
         let wrote =
             |work, author| Book { work, authors: vec![author], ..Book::default() };
         let books = [wrote(1, 7), wrote(2, 8)];
-        authors.add(7, "Naoki Matayoshi");
-        authors.add(8, "Naoki Sato");
+        authors.add(7, "Taro Yamada");
+        authors.add(8, "Taro Suzuki");
         let label = |name: &str| ("ja".to_string(), name.to_string());
         let labels = HashMap::from([
-            (7, vec![label("又吉直樹"), label("直樹")]),
-            (8, vec![label("直樹")]),
+            (7, vec![label("山田太郎"), label("太郎")]),
+            (8, vec![label("太郎")]),
         ]);
         let names = named_authors(&books, &authors, &labels);
-        assert_eq!(names.get(&name_key("又吉直樹")), Some(&7));
-        assert_eq!(names.get(&name_key("Naoki Sato")), Some(&8));
-        assert_eq!(names.get(&name_key("直樹")), None);
+        assert_eq!(names.get(&name_key("山田太郎")), Some(&7));
+        assert_eq!(names.get(&name_key("Taro Suzuki")), Some(&8));
+        assert_eq!(names.get(&name_key("太郎")), None);
     }
 
     #[test]
     fn names_of_one_person_agree() {
-        assert!(names_agree("Dekker Ted", "Ted Dekker"));
-        assert!(names_agree("J. Jamin", "Jules Célestin Jamin"));
-        assert!(!names_agree("Michael Morpurgo", "Viswanatha Satyanarayana"));
-        assert!(!names_agree("R. D. Davies", "D. R. Davies"));
+        assert!(names_agree("Berg Anna", "Anna Berg"));
+        assert!(names_agree("J. Moreau", "Jules Célestin Moreau"));
+        assert!(!names_agree("Peter Holm", "Anita Rao"));
+        assert!(!names_agree("R. D. Holm", "D. R. Holm"));
     }
 
     #[test]
     fn and_others_is_not_part_of_a_name() {
-        assert_eq!(normalized_name("佐藤正午 ほか"), "佐藤正午");
-        assert_eq!(normalized_name("佐藤正午"), "佐藤正午");
+        assert_eq!(normalized_name("山田花子 ほか"), "山田花子");
+        assert_eq!(normalized_name("山田花子"), "山田花子");
     }
 
     #[test]
     fn misspelt_surnames_are_told_from_relatives() {
-        assert!(is_misspelt("Yann Queffélec", "Yann Queffbelec"));
-        assert!(!is_misspelt("Alice Provensen", "Martin Provensen"));
+        assert!(is_misspelt("Jean Montclairé", "Jean Montclairre"));
+        assert!(!is_misspelt("Alice Lindqvist", "Martin Lindqvist"));
         assert!(!is_misspelt("Anna Smith", "Anna Smyth"));
-        assert!(!is_misspelt("Queffélec", "Queffbelec"));
+        assert!(!is_misspelt("Montclairé", "Montclairre"));
     }
 
     #[test]
