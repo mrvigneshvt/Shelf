@@ -1,10 +1,11 @@
-use shelf_site::{Directories, router, write_requests, write_sitemap};
+use shelf_site::{Directories, router, undo_edits, write_requests, write_sitemap};
 use std::{env, path::Path};
 use tokio::net::TcpListener;
 
 const USAGE: &str = "usage: shelf-site <catalogues> <data> <covers> [address]
        shelf-site sitemap <catalogue> <data>
-       shelf-site requests <catalogue> <data> <output>";
+       shelf-site requests <catalogue> <data> <output>
+       shelf-site undo <data> <batch or editor>";
 
 #[tokio::main]
 async fn main() {
@@ -18,6 +19,10 @@ async fn main() {
         ["requests", catalogue, data, output] => {
             write_requests(Path::new(catalogue), Path::new(data), Path::new(output))
                 .expect("requests are written");
+        }
+        ["undo", data, name] => {
+            let undone = undo_edits(Path::new(data), name).expect("edits are written");
+            println!("{undone} facts undone");
         }
         [catalogues, data, covers] => {
             serve(catalogues, data, covers, "127.0.0.1:8000").await;

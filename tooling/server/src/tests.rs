@@ -5,6 +5,7 @@ use axum::{
     http::{HeaderMap, Request, StatusCode, header},
 };
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -528,4 +529,67 @@ fn assets_are_named_after_their_content() {
         let hash: String = hash[..6].iter().map(|byte| format!("{byte:02x}")).collect();
         assert_eq!(name.split('.').nth(1), Some(hash.as_str()), "run ./hash-assets.sh");
     }
+}
+
+const EDIT_KEY: &str = "a key only for this test";
+
+impl Test {
+    fn with_key() -> Test {
+        let directory = Test::prepare(&[CATALOGUE], FACTS);
+        let hash = Sha256::digest(EDIT_KEY);
+        let hash: String = hash.iter().map(|byte| format!("{byte:02x}")).collect();
+        fs::write(directory.join("data/edits.key"), hash).unwrap();
+        Test::start(directory)
+    }
+
+    async fn editing(&self, method: &str, address: &str, key: &str) -> Answer {
+        let request = Request::builder()
+            .method(method)
+            .uri(address)
+            .header(header::AUTHORIZATION, format!("Bearer {key}"))
+            .header(header::ORIGIN, "https://shlf.bid")
+            .header(header::CONTENT_TYPE, "application/json")
+            .header("x-visitor-address", "198.51.100.7")
+            .header("cf-ipcountry", "DE");
+        self.send(request.body(Body::from("{}")).unwrap()).await
+    }
+}
+
+#[tokio::test]
+async fn editing_is_closed_without_the_key() {
+    let closed = Test::new();
+    let open = Test::with_key();
+    for (method, address) in
+        [("GET", "/edits"), ("GET", "/edits/challenge"), ("POST", "/edits")]
+    {
+        for (test, key) in [(&closed, EDIT_KEY), (&open, "wrong"), (&open, "")] {
+            let answer = test.editing(method, address, key).await;
+            assert_eq!(answer.status, StatusCode::FORBIDDEN, "{address} {key}");
+            assert!(answer.text.contains("Editing is closed"), "{}", answer.text);
+        }
+    }
+    assert_eq!(open.editing("GET", "/edits", EDIT_KEY).await.status, StatusCode::OK);
+    let unknown = open.editing("GET", "/edits/challenge", EDIT_KEY).await;
+    assert!(unknown.text.contains("over Tor"), "no list of exits: {}", unknown.text);
+    assert_eq!(unknown.header(header::CACHE_CONTROL), "no-store");
+}
+
+#[tokio::test]
+async fn added_facts_are_on_the_page_until_undone() {
+    let directory = Test::prepare(&[CATALOGUE], FACTS);
+    let line = |batch: &str, value: &str| {
+        let fact = json!({ "batch": batch, "editor": "e1", "added": 1, "kind": "work",
+            "id": 12, "field": "main_character", "value": value, "detail": "",
+            "year": null, "source": "https://en.wikipedia.org/wiki/Dune" });
+        format!("{fact}\n")
+    };
+    let log = directory.join("data/edits.jsonl");
+    fs::write(&log, line("b1", "Mira <i>Tollander</i>") + &line("b2", "Emil Falk"))
+        .unwrap();
+    assert_eq!(crate::undo_edits(&directory.join("data"), "b2").unwrap(), 1);
+    let test = Test::start(directory);
+    let page = test.page("/b/12/en").await;
+    assert!(page.contains("Mira &#60;i&#62;Tollander"), "facts are escaped");
+    assert!(!page.contains("Emil Falk"));
+    assert_eq!(fs::read_to_string(log).unwrap().lines().count(), 3, "the log keeps all");
 }

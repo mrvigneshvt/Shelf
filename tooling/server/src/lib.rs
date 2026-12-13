@@ -1,5 +1,6 @@
 mod api;
 mod covers;
+mod edits;
 mod pages;
 mod requests;
 mod shelf;
@@ -7,6 +8,7 @@ mod sitemap;
 #[cfg(test)]
 mod tests;
 
+pub use edits::undo_command as undo_edits;
 pub use requests::write_requests;
 pub use sitemap::write_sitemap;
 
@@ -59,6 +61,7 @@ struct Site {
     directories: Directories,
     shelf: ArcSwapOption<Shelf>,
     covers: Covers,
+    edits: edits::Edits,
 }
 
 /// The current data, the same for a whole request.
@@ -77,10 +80,13 @@ impl<S: Send + Sync> FromRequestParts<S> for Loaded {
 /// The templated pages and the API. Everything else is in `static/`.
 pub fn router(directories: Directories) -> Router {
     let covers = Covers::new(directories.covers.clone());
-    let site = Arc::new(Site { directories, shelf: ArcSwapOption::empty(), covers });
+    let edits = edits::Edits::new();
+    let site =
+        Arc::new(Site { directories, shelf: ArcSwapOption::empty(), covers, edits });
     let mut loader = Loader::default();
     loader.load(&site);
     tokio::spawn(keep_updated(site.clone(), loader));
+    tokio::spawn(edits::keep_exits(site.clone()));
 
     let old_sitemap = |Path(file): Path<String>| async move {
         Redirect::permanent(&format!("/sitemap/{file}"))
@@ -95,6 +101,7 @@ pub fn router(directories: Directories) -> Router {
         .route("/isbn/{isbn}", get(pages::isbn))
         .route("/random", get(pages::random))
         .layer(from_fn_with_state(site.clone(), prepare))
+        .merge(edits::router())
         .route("/sitemap.xml", get(sitemap_index))
         .route("/sitemap/{file}", get(sitemap))
         .route("/books", get(|| async { Redirect::permanent("/") }))
@@ -239,13 +246,16 @@ async fn xml(file: PathBuf) -> Response {
 #[derive(Default)]
 struct Loader {
     catalogue: PathBuf,
-    facts: Option<SystemTime>,
+    facts: [Option<SystemTime>; 2],
     translations: translations::Listing,
 }
 
 async fn keep_updated(site: Arc<Site>, mut loader: Loader) {
     loop {
-        sleep(CHECK_INTERVAL).await;
+        tokio::select! {
+            () = sleep(CHECK_INTERVAL) => {}
+            () = site.edits.added.notified() => {}
+        }
         let site = site.clone();
         let task = spawn_blocking(move || {
             loader.load(&site);
@@ -274,10 +284,12 @@ impl Loader {
             self.catalogue = newest;
         }
         let file = directories.data.join("facts.jsonl");
-        let modified = fs::metadata(&file).and_then(|file| file.modified()).ok();
+        let added = directories.data.join(edits::FILE);
+        let modified = [&file, &added]
+            .map(|file| fs::metadata(file).and_then(|file| file.modified()).ok());
         let mut facts = None;
-        if modified.is_some() && modified != self.facts {
-            facts = logged(&file, Facts::read(&file));
+        if modified != self.facts {
+            facts = logged(&file, with_edits(&file, &added));
             self.facts = modified;
         }
         let directory = directories.data.join("translations");
@@ -310,6 +322,16 @@ impl Loader {
         site.shelf.store(Some(Arc::new(Shelf { library, version })));
         eprintln!("serving {}", self.catalogue.display());
     }
+}
+
+/// What the crawler found, then what visitors added.
+fn with_edits(file: &path::Path, added: &path::Path) -> io::Result<Facts> {
+    let mut facts = match file.exists() {
+        true => Facts::read(file)?,
+        false => Facts::default(),
+    };
+    facts.extend(edits::facts(added).as_slice())?;
+    Ok(facts)
 }
 
 fn logged<T>(path: &path::Path, loaded: io::Result<T>) -> Option<T> {

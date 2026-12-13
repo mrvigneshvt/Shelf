@@ -29,7 +29,7 @@ const SMALL_COVER: u32 = 160;
 const COVER: u32 = 320;
 const SMALL_PHOTO: u32 = 96;
 const PHOTO: u32 = 192;
-const SITE: &str = "https://shlf.bid";
+pub const SITE: &str = "https://shlf.bid";
 
 #[derive(Deserialize, Default)]
 #[serde(default)]

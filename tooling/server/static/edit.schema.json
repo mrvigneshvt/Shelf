@@ -1,0 +1,750 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://shlf.bid/edit.schema.json",
+  "title": "Facts for the Shelf catalogue",
+  "description": "A batch of facts about books (kind work) and authors. Only required fields must be given. Each value has to stand word for word on the page given as its source.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "edits"
+  ],
+  "properties": {
+    "edits": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 20,
+      "items": {
+        "oneOf": [
+          {
+            "$ref": "#/$defs/work"
+          },
+          {
+            "$ref": "#/$defs/author"
+          }
+        ]
+      }
+    }
+  },
+  "$defs": {
+    "work": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "id",
+        "field",
+        "value",
+        "source"
+      ],
+      "properties": {
+        "kind": {
+          "const": "work"
+        },
+        "id": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "The number in the address of the page"
+        },
+        "field": {
+          "enum": [
+            "series",
+            "first_published",
+            "original_title",
+            "original_language",
+            "page_count",
+            "main_character",
+            "setting_place",
+            "translator",
+            "illustrator",
+            "title_translation",
+            "award",
+            "adaptation"
+          ]
+        },
+        "value": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "detail": {
+          "type": "string"
+        },
+        "year": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1,
+          "maximum": 2100
+        },
+        "source": {
+          "type": "string",
+          "format": "uri",
+          "maxLength": 400,
+          "pattern": "^https://([a-z-]+\\.wikipedia\\.org/wiki/|www\\.isfdb\\.org/cgi-bin/|catalogue\\.bnf\\.fr/ark:/)"
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "field": {
+                "const": "series"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "value": {
+                "title": "Series",
+                "examples": [
+                  "The Expanse"
+                ]
+              },
+              "detail": {
+                "title": "Volume",
+                "pattern": "^[1-9][0-9]{0,2}$"
+              },
+              "year": {
+                "type": "null"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "field": {
+                "const": "first_published"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "value": {
+                "title": "First published",
+                "examples": [
+                  "1964"
+                ],
+                "pattern": "^[0-9]{4}$"
+              },
+              "detail": {
+                "const": ""
+              },
+              "year": {
+                "type": "null"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "field": {
+                "const": "original_title"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "value": {
+                "title": "Original title"
+              },
+              "detail": {
+                "const": ""
+              },
+              "year": {
+                "type": "null"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "field": {
+                "const": "original_language"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "value": {
+                "title": "Original language",
+                "examples": [
+                  "de"
+                ],
+                "pattern": "^[a-z]{2}$"
+              },
+              "detail": {
+                "const": ""
+              },
+              "year": {
+                "type": "null"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "field": {
+                "const": "page_count"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "value": {
+                "title": "Pages",
+                "examples": [
+                  "318"
+                ],
+                "pattern": "^[1-9][0-9]{0,3}$"
+              },
+              "detail": {
+                "const": ""
+              },
+              "year": {
+                "type": "null"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "field": {
+                "const": "main_character"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "value": {
+                "title": "Character"
+              },
+              "detail": {
+                "const": ""
+              },
+              "year": {
+                "type": "null"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "field": {
+                "const": "setting_place"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "value": {
+                "title": "Setting",
+                "examples": [
+                  "Prague"
+                ]
+              },
+              "detail": {
+                "const": ""
+              },
+              "year": {
+                "type": "null"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "field": {
+                "const": "translator"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "value": {
+                "title": "Translator"
+              },
+              "detail": {
+                "title": "Language code",
+                "pattern": "^[a-z]{2}$"
+              },
+              "year": {
+                "type": "null"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "field": {
+                "const": "illustrator"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "value": {
+                "title": "Illustrator"
+              },
+              "detail": {
+                "const": ""
+              },
+              "year": {
+                "type": "null"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "field": {
+                "const": "title_translation"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "value": {
+                "title": "Title in another language"
+              },
+              "detail": {
+                "title": "Language code",
+                "pattern": "^[a-z]{2}$"
+              },
+              "year": {
+                "type": "null"
+              }
+            },
+            "required": [
+              "detail"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "field": {
+                "const": "award"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "value": {
+                "title": "Award",
+                "examples": [
+                  "Hugo Award"
+                ]
+              },
+              "detail": {
+                "title": "Result",
+                "enum": [
+                  "won",
+                  "shortlisted",
+                  "nominated"
+                ]
+              }
+            },
+            "required": [
+              "detail",
+              "year"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "field": {
+                "const": "adaptation"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "value": {
+                "title": "Adaptation",
+                "examples": [
+                  "Title of the film or series"
+                ]
+              },
+              "detail": {
+                "title": "Kind",
+                "enum": [
+                  "film",
+                  "tv",
+                  "play",
+                  "opera",
+                  "musical",
+                  "comic",
+                  "game"
+                ]
+              }
+            },
+            "required": [
+              "detail",
+              "year"
+            ]
+          }
+        }
+      ]
+    },
+    "author": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "id",
+        "field",
+        "value",
+        "source"
+      ],
+      "properties": {
+        "kind": {
+          "const": "author"
+        },
+        "id": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "The number in the address of the page"
+        },
+        "field": {
+          "enum": [
+            "born",
+            "birthplace",
+            "died",
+            "deathplace",
+            "nationality",
+            "occupation",
+            "education",
+            "writing_language",
+            "movement",
+            "pseudonym",
+            "legal_name",
+            "award"
+          ]
+        },
+        "value": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "detail": {
+          "type": "string"
+        },
+        "year": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1,
+          "maximum": 2100
+        },
+        "source": {
+          "type": "string",
+          "format": "uri",
+          "maxLength": 400,
+          "pattern": "^https://([a-z-]+\\.wikipedia\\.org/wiki/|www\\.isfdb\\.org/cgi-bin/|catalogue\\.bnf\\.fr/ark:/)"
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "field": {
+                "const": "born"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "value": {
+                "title": "Born",
+                "examples": [
+                  "1912 or 1912-11-12"
+                ],
+                "pattern": "^[0-9]{4}(-[0-9]{2}-[0-9]{2})?$"
+              },
+              "detail": {
+                "const": ""
+              },
+              "year": {
+                "type": "null"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "field": {
+                "const": "birthplace"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "value": {
+                "title": "Birthplace"
+              },
+              "detail": {
+                "const": ""
+              },
+              "year": {
+                "type": "null"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "field": {
+                "const": "died"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "value": {
+                "title": "Died",
+                "examples": [
+                  "1999 or 1999-11-24"
+                ],
+                "pattern": "^[0-9]{4}(-[0-9]{2}-[0-9]{2})?$"
+              },
+              "detail": {
+                "const": ""
+              },
+              "year": {
+                "type": "null"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "field": {
+                "const": "deathplace"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "value": {
+                "title": "Place of death"
+              },
+              "detail": {
+                "const": ""
+              },
+              "year": {
+                "type": "null"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "field": {
+                "const": "nationality"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "value": {
+                "title": "Nationality"
+              },
+              "detail": {
+                "const": ""
+              },
+              "year": {
+                "type": "null"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "field": {
+                "const": "occupation"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "value": {
+                "title": "Occupation",
+                "examples": [
+                  "historian"
+                ]
+              },
+              "detail": {
+                "const": ""
+              },
+              "year": {
+                "type": "null"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "field": {
+                "const": "education"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "value": {
+                "title": "Education"
+              },
+              "detail": {
+                "const": ""
+              },
+              "year": {
+                "type": "null"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "field": {
+                "const": "writing_language"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "value": {
+                "title": "Writes in",
+                "examples": [
+                  "hi"
+                ],
+                "pattern": "^[a-z]{2}$"
+              },
+              "detail": {
+                "const": ""
+              },
+              "year": {
+                "type": "null"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "field": {
+                "const": "movement"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "value": {
+                "title": "Movement"
+              },
+              "detail": {
+                "const": ""
+              },
+              "year": {
+                "type": "null"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "field": {
+                "const": "pseudonym"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "value": {
+                "title": "Pseudonym"
+              },
+              "detail": {
+                "const": ""
+              },
+              "year": {
+                "type": "null"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "field": {
+                "const": "legal_name"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "value": {
+                "title": "Legal name"
+              },
+              "detail": {
+                "const": ""
+              },
+              "year": {
+                "type": "null"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "field": {
+                "const": "award"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "value": {
+                "title": "Award",
+                "examples": [
+                  "Hugo Award"
+                ]
+              },
+              "detail": {
+                "title": "Result",
+                "enum": [
+                  "won",
+                  "shortlisted",
+                  "nominated"
+                ]
+              }
+            },
+            "required": [
+              "detail",
+              "year"
+            ]
+          }
+        }
+      ]
+    }
+  }
+}

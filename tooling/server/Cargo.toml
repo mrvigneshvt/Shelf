@@ -13,7 +13,9 @@ askama = { version = "0.16", default-features = false, features = ["derive", "st
 axum = { version = "0.8", default-features = false, features = [
     "http1", "json", "original-uri", "query", "tokio",
 ] }
-bookinfo = { version = "1.2.0", features = ["offline"] }
+bookinfo = { version = "1.3.0", features = ["offline"] }
+getrandom = "0.4"
+hmac = "0.13"
 image = { version = "0.25", default-features = false, features = [
     "gif", "jpeg", "png", "webp",
 ] }
