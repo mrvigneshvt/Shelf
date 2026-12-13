@@ -1042,7 +1042,7 @@ pub fn author_name(statement: &str) -> String {
 const CJK_ROLE_SUFFIXES: [&str; 12] =
     ["主編", "編著", "编著", "編", "编", "著", "譯", "译", "繪", "绘", "圖", "图"];
 /// `and others` after a name.
-const CJK_OTHERS: [&str; 5] = ["[ほか]", " ほか", " 他", " 等", " 외"];
+const CJK_OTHERS: [&str; 6] = ["[ほか]", " ほか", "ほか", " 他", " 等", " 외"];
 const AUTHOR_ROLES: [&str; 8] = [
     "narrator",
     "illustrator",

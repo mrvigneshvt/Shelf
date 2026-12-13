@@ -1775,7 +1775,12 @@ fn book_from(id: u32, work: &Value, context: &Context) -> Option<Book> {
     let published = year_of(text(work, "first_publish_date"));
     let editions = context.titles.of(id).iter();
     let years: Vec<u16> = editions.map(|record| record.year).collect();
-    let first_year = launch_year(facts.first_year, &years);
+    let is_possible = |year: u16| work_year(&[year], birth) > 0;
+    let possible = years.iter().copied().filter(|&year| is_possible(year)).min();
+    let first_year = match is_possible(facts.first_year) {
+        true => launch_year(facts.first_year, &years),
+        false => possible.unwrap_or(0),
+    };
     let year = work_year(&[published, first_year], birth);
     Some(Book {
         work: id,

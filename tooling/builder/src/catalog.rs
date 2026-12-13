@@ -99,6 +99,11 @@ const NOISE_WORDS: &[&str] = &[
     "large print",
     "bestselling backlist",
 ];
+/// Words that make a bracket after a title a remark about the edition, the latter ones
+/// also at the end of a compound.
+const EDITION_WORDS: [&str; 7] =
+    ["edition", "édition", "edición", "edicion", "edição", "edicao", "edizione"];
+const EDITION_ENDINGS: [&str; 4] = ["ausgabe", "utgåva", "utgave", "udgave"];
 const VOLUME_WORDS: &[&str] =
     &["book", "bk", "bk.", "vol", "vol.", "volume", "no.", "part"];
 
@@ -298,6 +303,11 @@ const SHARED_WORDS: [(&str, &str); 14] = [
     ("no", "for den er over"),
     ("tr", "para din iki"),
     ("ca", "al las seda"),
+];
+
+const ENGLISH_SMALL_WORDS: [&str; 16] = [
+    "a", "an", "and", "as", "at", "but", "by", "for", "from", "in", "of", "on", "or",
+    "the", "to", "with",
 ];
 
 /// Capital letters in one word that make a title shouted instead of capitalized.
@@ -1535,7 +1545,12 @@ fn is_noise(inner: &str) -> bool {
         !name.trim().is_empty() && number.parse::<u16>().is_ok()
     });
     let counted = lowered.contains(' ') && is_volume_number(&lowered);
-    lowered.ends_with("edition")
+    let is_edition = |word: &str| {
+        EDITION_WORDS.contains(&word)
+            || EDITION_ENDINGS.iter().any(|ending| word.ends_with(ending))
+    };
+    lowered.split(' ').any(is_edition)
+        || lowered.ends_with(" text")
         || NOISE_WORDS.contains(&lowered.as_str())
         || numbered
         || counted
@@ -1703,12 +1718,65 @@ fn is_shouted(title: &str) -> bool {
     title.split_whitespace().count() >= 2 && letters.all(char::is_uppercase)
 }
 
-fn sentence_case(title: &str) -> String {
-    let lowered = title.to_lowercase();
-    let mut letters = lowered.chars();
-    letters
-        .next()
-        .map_or_else(String::new, |first| first.to_uppercase().chain(letters).collect())
+fn is_roman_number(word: &str) -> bool {
+    word.len() > 1 && word.chars().all(|letter| "IVXLC".contains(letter))
+}
+
+fn capitalized(word: &str) -> String {
+    let mut letters = word.chars();
+    let first = letters.next().into_iter().flat_map(char::to_uppercase);
+    first.chain(letters).collect()
+}
+
+/// A shouted title in the case its language writes titles in. English and German ones get
+/// capitals on all but small words, as nouns cannot be told there.
+fn recased(title: &str, code: &str) -> String {
+    let language = SOURCE_LANGUAGES.iter().position(|&known| known == code);
+    let has_capitals = ["en", "de"].contains(&code);
+    let is_small = |word: &str| match code {
+        "en" => ENGLISH_SMALL_WORDS.contains(&word),
+        _ => language.is_some_and(|at| stop_word_languages(word) >> at & 1 == 1),
+    };
+    let mut starts = true;
+    let words = title.split(' ').map(|word| {
+        let lowered = word.to_lowercase();
+        let is_first =
+            std::mem::replace(&mut starts, word.ends_with([':', '.', '!', '?', '-']));
+        if is_roman_number(word) {
+            return word.to_string();
+        }
+        match is_first || has_capitals && !is_small(&lowered) {
+            true => capitalized(&lowered),
+            false => lowered,
+        }
+    });
+    words.collect::<Vec<_>>().join(" ")
+}
+
+/// `art de la guerre` → `Art de la guerre`; `iPhone` and `ha-Derekh` stay.
+fn with_first_capital(title: &str, code: &str) -> String {
+    let first = title.split(' ').next().unwrap_or_default();
+    let is_plain = first.chars().skip(1).all(char::is_lowercase);
+    let is_word = first.chars().nth(1).is_some() && is_plain;
+    let has_case = !["he", "ar", "ja", "ko", "zh"].contains(&code);
+    if is_word && has_case { capitalized(title) } else { title.to_string() }
+}
+
+/// Numbers the volumes of a series that all have its name as their title.
+pub fn number_volumes(entries: &mut [Entry], books: &[Book]) {
+    let key = |entry: &Entry| {
+        (title_key(&entry.title, &[]), books[entry.book].authors.first().copied())
+    };
+    let mut volumes: HashMap<_, Vec<u16>> = HashMap::new();
+    for entry in entries.iter() {
+        volumes.entry(key(entry)).or_default().push(entry.series_position);
+    }
+    for entry in entries {
+        let positions = &volumes[&key(entry)];
+        if positions.len() > 1 && positions.iter().all(|&position| position > 0) {
+            entry.title = format!("{} {}", entry.title, entry.series_position);
+        }
+    }
 }
 
 fn without_accession_number(title: &str) -> String {
@@ -1798,8 +1866,7 @@ impl<'a> Resolver<'a> {
             .find(|spelling| !is_shouted(spelling) && title_key(spelling, &[]) == key);
         match cased {
             Some(spelling) => spelling,
-            None if NATIVE_FIRST.contains(&code) => sentence_case(&title),
-            None => title,
+            None => recased(&title, code),
         }
     }
 
@@ -2000,7 +2067,7 @@ impl<'a> Resolver<'a> {
         let cover = preferred.or(english).map(|(_, _, cover)| cover).or(fallback);
         let code = LANGUAGES[self.language];
         let title = self.unshouted(title, &records, code);
-        let title = with_small_words(&title, code);
+        let title = with_first_capital(&with_small_words(&title, code), code);
         let (title, alternate) = match indic_script(&title, code) {
             Some(script) if alternate.is_empty() => (script, title),
             Some(script) => (script, alternate),
@@ -2872,6 +2939,45 @@ mod tests {
     }
 
     #[test]
+    fn titles_start_with_a_capital_unless_the_word_is_written_small() {
+        assert_eq!(with_first_capital("ligger här", "sv"), "Ligger här");
+        for (title, code) in [("iKnow it", "en"), ("ha-Derekh", "he"), ("a", "en")] {
+            assert_eq!(with_first_capital(title, code), title);
+        }
+    }
+
+    #[test]
+    fn remarks_about_the_edition_are_not_part_of_a_title() {
+        assert_eq!(tidy_title("Det stille hus (jubileumsutgave)"), "Det stille hus");
+        assert_eq!(tidy_title("Nordpolen (en expedition)"), "Nordpolen (en expedition)");
+        assert_eq!(tidy_title("La casa azul (Edición especial)"), "La casa azul");
+        assert_eq!(tidy_title("Det stille hus [Norwegian text]"), "Det stille hus");
+        assert_eq!(tidy_title("La casa (azul)"), "La casa (azul)");
+    }
+
+    #[test]
+    fn volumes_with_one_title_are_told_apart_by_their_number() {
+        let book = |author| Book { authors: vec![author], ..Book::default() };
+        let books = [book(1), book(1), book(2), book(3), book(3)];
+        let entry = |book, title: &str, series_position| Entry {
+            book,
+            title: title.to_string(),
+            series_position,
+            ..Entry::default()
+        };
+        let mut entries = [
+            entry(0, "Harbour", 1),
+            entry(1, "Harbour", 2),
+            entry(2, "Harbour", 1),
+            entry(3, "Island", 1),
+            entry(4, "Island", 0),
+        ];
+        number_volumes(&mut entries, &books);
+        let titles = entries.each_ref().map(|entry| entry.title.as_str());
+        assert_eq!(titles, ["Harbour 1", "Harbour 2", "Harbour", "Island", "Island"]);
+    }
+
+    #[test]
     fn marketing_labels_are_not_part_of_a_title() {
         let title = "The Quiet Harbour (Bestselling Backlist)";
         assert_eq!(tidy_title(title), "The Quiet Harbour");
@@ -2882,7 +2988,10 @@ mod tests {
         assert!(is_shouted("ANDHRA MAHABHARATAMU (VOL-1)"));
         assert!(!is_shouted("NATO"));
         assert!(!is_shouted("Telugu Bhārati"));
-        assert_eq!(sentence_case("ANDHRA MAHABHARATAMU"), "Andhra mahabharatamu");
+        assert_eq!(recased("ANDHRA MAHABHARATAMU", "te"), "Andhra mahabharatamu");
+        assert_eq!(recased("LA CASA AZUL: TOMO II", "es"), "La casa azul: Tomo II");
+        assert_eq!(recased("THE HOUSE OF THE WIND", "en"), "The House of the Wind");
+        assert_eq!(recased("NOT ALL WITH A CAT", "en"), "Not All with a Cat");
     }
 
     #[test]

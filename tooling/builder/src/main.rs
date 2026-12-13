@@ -452,6 +452,7 @@ fn build_language(job: &Job) -> Option<Vec<Published>> {
     localize(job, &mut entries);
     let merged = catalog::merge_duplicates(&mut entries, job.books, job.isbns, language);
     eprintln!("{code}: {} candidates, {} duplicates merged", entries.len(), merged.len());
+    catalog::number_volumes(&mut entries, job.books);
     let aliases = libraries::with_merges(job.aliases, &merged);
     let job = &Job { aliases: &aliases, ..*job };
     let (limit, core_limit, merged) =
