@@ -881,6 +881,40 @@ async fn new_books_have_a_page_with_their_cover_once_accepted() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn accepted_images_replace_those_at_the_addresses_of_the_catalogue() {
+    let test = Test::with_key();
+    let hash = Sha256::digest(png());
+    let hash: String = hash.iter().map(|byte| format!("{byte:02x}")).collect();
+    let (token, counter) = test.puzzle(EDIT_KEY, &hash).await;
+    let address = format!("/edits/image?token={token}&counter={counter}");
+    let uploaded = test.editing(EDIT_KEY, &address, Some(png())).await;
+    let uploaded: Value = serde_json::from_str(&uploaded.text).unwrap();
+    let image = uploaded["image"].as_str().unwrap();
+    let photo = |old: &str, value: &str| {
+        let mut edit = change("photo", old, value);
+        edit["kind"] = json!("author");
+        edit["id"] = json!(100);
+        edit
+    };
+    let edits = json!([change("cover", "", image), photo("", image)]);
+    assert_eq!(test.edit(EDIT_KEY, edits).await.0, 200);
+    test.reloaded().await;
+    for address in ["/b/12/en/160.avif", "/b/12/en/640.avif", "/a/100/192.avif"] {
+        let answer = test.get(address).await;
+        assert_eq!(answer.status, StatusCode::OK, "{address}");
+        assert!(!answer.header(header::CACHE_CONTROL).contains("immutable"));
+    }
+    assert_eq!(test.json("/api/v1/works/12").await["cover"], true);
+
+    let none = json!([change("cover", image, "none"), photo(image, "none")]);
+    assert_eq!(test.edit(EDIT_KEY, none).await.0, 200);
+    test.reloaded().await;
+    for address in ["/b/12/en/160.avif", "/a/100/192.avif"] {
+        assert_eq!(test.get(address).await.status, StatusCode::NOT_FOUND, "{address}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn single_changes_of_a_batch_can_be_undone() {
     let test = Test::with_key();
     let edits = json!([

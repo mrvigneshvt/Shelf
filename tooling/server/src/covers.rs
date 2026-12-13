@@ -1,4 +1,4 @@
-use crate::{Loaded, Site, not_found, random_number};
+use crate::{Loaded, Site, edits::NO_IMAGE, not_found, random_number};
 use axum::{
     body::Bytes,
     http::{StatusCode, header},
@@ -36,6 +36,7 @@ use tokio::{
 
 const USER_AGENT: &str = "Shelf (https://github.com/tn3w/Shelf)";
 const FOUND: &str = "public, max-age=31536000, immutable";
+const EDITED: &str = "public, max-age=3600, s-maxage=604800";
 const MISSING: &str = "public, max-age=86400, s-maxage=604800";
 const DAY: Duration = Duration::from_secs(86_400);
 const MISSING_FOR: Duration = DAY.saturating_mul(30);
@@ -96,7 +97,7 @@ enum Shape {
 impl Shape {
     fn widths(self) -> &'static [u32] {
         match self {
-            Shape::Book => &[160, 320, 640],
+            Shape::Book => &BOOK_WIDTHS,
             Shape::Author => &[96, 192],
         }
     }
@@ -130,19 +131,46 @@ pub async fn book(
     let number = group.zip(language);
     let number = number.and_then(|(group, language)| shelf.books.member(group, language));
     let Some(number) = number else { return missing() };
+    if let Some(image) = shelf.edited_cover(shelf.books.edition(number)) {
+        return accepted(site, image, width).await;
+    }
     let sources = sources(&shelf.books, number);
     site.covers.answer(sources, Shape::Book, width).await
 }
 
 /// `/a/{author}/{width}.avif`, the photo Open Library has of an author.
-pub async fn author(site: &Site, number: u32, file: &str) -> Response {
+pub async fn author(
+    site: &Site,
+    Loaded(shelf): Loaded,
+    number: u32,
+    file: &str,
+) -> Response {
     let Some(width) = Shape::Author.width(file) else { return not_found() };
+    if let Some(image) = shelf.edited_photo(number) {
+        return accepted(site, image, width).await;
+    }
     if !is_open_library(number) {
         return not_found();
     }
     let photo =
         format!("https://covers.openlibrary.org/a/olid/OL{number}A-L.jpg?default=false");
     site.covers.answer(vec![vec![photo]], Shape::Author, width).await
+}
+
+/// An image from the editor. Another one can take its place, so it is not kept forever.
+async fn accepted(site: &Site, image: &str, width: u32) -> Response {
+    if image == NO_IMAGE {
+        return missing();
+    }
+    let file = site.directories.data.join(format!("images/{image}.{width}.avif"));
+    match tokio::fs::read(file).await {
+        Ok(image) => {
+            let headers =
+                [(header::CONTENT_TYPE, "image/avif"), (header::CACHE_CONTROL, EDITED)];
+            (headers, image).into_response()
+        }
+        Err(_) => missing(),
+    }
 }
 
 fn missing() -> Response {
@@ -513,7 +541,8 @@ fn avif(image: &DynamicImage) -> Option<Vec<u8>> {
 }
 
 const KEPT_WIDTH: u32 = 1280;
-const PHOTO_WIDTHS: [u32; 3] = [96, 192, 384];
+pub const BOOK_WIDTHS: [u32; 3] = [160, 320, 640];
+pub const PHOTO_WIDTHS: [u32; 3] = [96, 192, 384];
 
 /// An uploaded image as a small JPEG without anything else that was in the file.
 pub fn cleaned(bytes: &[u8]) -> Option<Vec<u8>> {

@@ -574,9 +574,13 @@ async fn published(
     accept_images(data, &edits).await?;
     let first = log::next_number(&data.join(FILE));
     let mut links = BTreeSet::new();
+    let mut images = Vec::new();
     for edit in &mut edits {
         match target(shelf, &edit.kind, edit.id) {
-            Some(target) => links.extend(target.links()),
+            Some(target) => {
+                links.extend(target.links());
+                images.extend(image_links(shelf, &target, edit));
+            }
             None => {
                 edit.id += first;
                 links.insert(format!("/n/{}", edit.id));
@@ -587,7 +591,7 @@ async fn published(
     let entries: Vec<Entry> = entries.collect();
     saved(log::append(&site.directories.data.join(FILE), &entries))?;
     site.edits.added.notify_one();
-    tokio::spawn(purge(site.clone(), links.iter().cloned().collect()));
+    tokio::spawn(purge(site.clone(), links.iter().cloned().chain(images).collect()));
     Ok(links)
 }
 
@@ -679,7 +683,9 @@ fn links_of(
     let links = entries.flat_map(|Entry { edit, .. }| {
         let target = target(shelf, &edit.kind, edit.id);
         let own = (edit.kind == NEW).then(|| format!("/n/{}", edit.id));
-        target.map(|target| target.links()).unwrap_or_default().into_iter().chain(own)
+        let images = target.iter().flat_map(|target| image_links(shelf, target, &edit));
+        let pages = target.iter().flat_map(|target| target.links());
+        images.chain(pages).chain(own).collect::<Vec<_>>()
     });
     links.collect()
 }
@@ -749,6 +755,29 @@ async fn take(
     let body =
         json!({ "taken": count, "batch": decision, "links": links, "errors": errors });
     Ok(answer(StatusCode::OK, body))
+}
+
+/// The addresses of the image that an edit replaces. Cloudflare keeps those for a year.
+fn image_links(shelf: &Shelf, target: &Target, edit: &Edit) -> Vec<String> {
+    let files = |address: String, widths: &[u32]| {
+        let files = widths.iter().map(|width| format!("{address}/{width}.avif"));
+        files.collect::<Vec<_>>()
+    };
+    match edit.field.as_str() {
+        "photo" => files(format!("/a/{}", target.id), &covers::PHOTO_WIDTHS),
+        "cover" if target.kind == WORK => {
+            let books = &shelf.books;
+            let language = books.language(&edit.language);
+            let group = books.group(target.id).expect("target is known");
+            let member = language.and_then(|language| books.member(group, language));
+            let own = member.map(|member| books.edition(member).work);
+            let ids = BTreeSet::from([Some(target.id), own]);
+            let addresses = ids.into_iter().flatten();
+            let addresses = addresses.map(|id| format!("/b/{id}/{}", edit.language));
+            addresses.flat_map(|address| files(address, &covers::BOOK_WIDTHS)).collect()
+        }
+        _ => Vec::new(),
+    }
 }
 
 /// Lets Cloudflare forget changed pages once the server shows the changes.
@@ -1260,4 +1289,31 @@ fn is_about(page: &Page, target: &Target) -> bool {
 /// Takes a batch, or all of an editor on one day, off the pages. The log keeps both.
 pub fn undo(data: &Path, name: &str) -> io::Result<usize> {
     log::undo(&data.join(FILE), name)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn replaced_images_are_forgotten_in_all_sizes() {
+        let catalogue = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let catalogue = catalogue.join("tests/catalogue-2026-11-05");
+        let shelf = Shelf::open(&catalogue, &catalogue).unwrap();
+        let links = |kind: &str, id: u32, field: &str, language: &str| {
+            let edit = Edit {
+                field: field.into(),
+                language: language.into(),
+                ..Edit::default()
+            };
+            image_links(&shelf, &target(&shelf, kind, id).unwrap(), &edit)
+        };
+        let english = ["/b/10/en/160.avif", "/b/10/en/320.avif", "/b/10/en/640.avif"];
+        assert_eq!(links(WORK, 10, "cover", "en"), english);
+        let german = links(WORK, 10, "cover", "de");
+        assert!(german.contains(&"/b/10/de/320.avif".to_string()));
+        assert!(german.contains(&"/b/2000010/de/320.avif".to_string()), "its own number");
+        assert!(links(AUTHOR, 100, "photo", "").contains(&"/a/100/192.avif".to_string()));
+        assert!(links(WORK, 10, "title", "en").is_empty());
+    }
 }

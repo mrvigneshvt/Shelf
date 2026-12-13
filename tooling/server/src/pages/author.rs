@@ -63,7 +63,7 @@ pub async fn author_or_photo(
 ) -> Response {
     match number_and_code(&path) {
         Some((number, Some(file))) if file.ends_with(".avif") => {
-            covers::author(&site, number, file).await
+            covers::author(&site, loaded, number, file).await
         }
         Some((number, code)) => {
             author(&loaded.0, number, code, parameters.p.min(MAX_PAGE))

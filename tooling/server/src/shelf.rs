@@ -58,6 +58,15 @@ impl Shelf {
         self.changes.text("work", self.id(edition), field, code)
     }
 
+    /// The name of the image that was accepted as cover, or `NO_IMAGE`.
+    pub fn edited_cover(&self, edition: &Edition) -> Option<&str> {
+        self.edited(edition, "cover")
+    }
+
+    pub fn edited_photo(&self, number: u32) -> Option<&str> {
+        self.changes.text(AUTHOR, number, "photo", "")
+    }
+
     pub fn card(&self, number: u32) -> (&Edition, Card<'_>) {
         let (edition, card) = self.library.card(number);
         match self.edited(edition, "title") {
@@ -367,6 +376,7 @@ impl Shelf {
             text.map(str::to_string)
         };
         let (title, summary) = (edited("title", &language), edited("summary", &language));
+        let cover = edited("cover", &language);
         let year = edited("first_published", "").and_then(|year| year.parse().ok());
         if let Some(title) = title {
             work.book.title = title;
@@ -378,6 +388,9 @@ impl Shelf {
             work.translated = false;
         }
         work.book.year = year.or(work.book.year);
+        if let Some(cover) = cover {
+            work.book.cover = cover != NO_IMAGE;
+        }
         work
     }
 
@@ -392,6 +405,9 @@ impl Shelf {
         if let Some(name) = edited {
             author.name = name.to_string();
         }
+        if let Some(photo) = self.edited_photo(author.id) {
+            author.photo = photo != NO_IMAGE;
+        }
         author
     }
 }
@@ -403,7 +419,7 @@ impl Shelf {
     }
 
     pub fn cover(&self, edition: &Edition, width: u32) -> Option<String> {
-        if let Some(image) = self.edited(edition, "cover") {
+        if let Some(image) = self.edited_cover(edition) {
             return (image != NO_IMAGE).then(|| format!("/i/{image}/{width}.avif"));
         }
         let code = self.books.code(edition.language);
@@ -412,7 +428,7 @@ impl Shelf {
     }
 
     pub fn photo(&self, number: u32, width: u32) -> Option<String> {
-        if let Some(image) = self.changes.text("author", number, "photo", "") {
+        if let Some(image) = self.edited_photo(number) {
             return (image != NO_IMAGE).then(|| format!("/i/{image}/{width}.avif"));
         }
         is_open_library(number).then(|| format!("/a/{number}/{width}.avif"))
