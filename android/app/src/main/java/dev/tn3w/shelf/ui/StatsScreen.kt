@@ -2,11 +2,14 @@ package dev.tn3w.shelf.ui
 
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
@@ -18,8 +21,12 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.*
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.*
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.tn3w.shelf.Navigator
@@ -30,9 +37,12 @@ import kotlinx.coroutines.flow.*
 import java.time.LocalDate
 import java.time.YearMonth
 import java.time.format.TextStyle
+import java.time.temporal.WeekFields
 
 private const val GENRE = "genre"
 private const val TOP_GENRES = 5
+private val ActivityCell = 18.dp
+private val ActivityGap = 4.dp
 
 private fun Loaded?.genresOf(work: Int): List<Tag> {
     val catalogue = this?.catalogueOf(work) ?: return emptyList()
@@ -89,6 +99,13 @@ fun StatsScreen(navigator: Navigator) {
         item { Totals(current) }
         if (current.showsRecap(LocalDate.now())) {
             item { WrappedBanner(current, onPlay = { navigator.wrapped(year) }) }
+        }
+        if (current.days.isNotEmpty()) {
+            item {
+                val title = stringResource(R.string.reading_days)
+                SectionHeader(title, days(current.readingDays))
+            }
+            item(key = "activity-$year") { ActivitySection(current) }
         }
         if (current.months.count { it.isActive } > 1) {
             item { SectionHeader(stringResource(R.string.month_by_month)) }
@@ -210,6 +227,90 @@ private fun YearChips(years: List<Int>, selected: Int, onSelect: (Int) -> Unit) 
             Tag("$year", selected = year == selected) { onSelect(year) }
         }
     }
+}
+
+@Composable
+private fun ActivitySection(recap: Recap) {
+    val locale = LocalConfiguration.current.locales[0]
+    val weeks = remember(recap.year, locale) {
+        calendarWeeks(recap.year, WeekFields.of(locale).firstDayOfWeek)
+    }
+    val levels = remember(recap.days) { activityLevels(recap.days) }
+    var chosen by rememberSaveable { mutableStateOf(recap.days.keys.max()) }
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        LazyRow(
+            state = rememberLazyListState(weeks.lastIndex),
+            contentPadding = PaddingValues(horizontal = ScreenPadding),
+            horizontalArrangement = Arrangement.spacedBy(ActivityGap),
+        ) {
+            items(weeks) { week ->
+                ActivityWeek(week, recap.days, levels, chosen) { chosen = it }
+            }
+        }
+        Hint(
+            dayLabel(chosen, recap.days[chosen] ?: 0),
+            Modifier.padding(horizontal = ScreenPadding),
+        )
+    }
+}
+
+@Composable
+private fun dayLabel(day: LocalDate, pages: Int) =
+    "${dateLabel(day)} · ${pluralStringResource(R.plurals.pages_count, pages, pages)}"
+
+@Composable
+private fun ActivityWeek(
+    week: List<LocalDate?>,
+    pages: Map<LocalDate, Int>,
+    levels: Map<LocalDate, Int>,
+    chosen: LocalDate,
+    onSelect: (LocalDate) -> Unit,
+) {
+    val monthStart = week.firstOrNull { it?.dayOfMonth == 1 }
+    val month = monthStart?.let {
+        monthName(YearMonth.from(it), TextStyle.SHORT_STANDALONE)
+    }
+    Column(
+        Modifier.width(ActivityCell),
+        verticalArrangement = Arrangement.spacedBy(ActivityGap),
+    ) {
+        Eyebrow(
+            month.orEmpty(),
+            Modifier.wrapContentWidth(Alignment.Start, unbounded = true),
+            Look.colors.faint,
+        )
+        week.forEach { day ->
+            if (day == null) {
+                Spacer(Modifier.size(ActivityCell))
+                return@forEach
+            }
+            val label = dayLabel(day, pages[day] ?: 0)
+            ActivityDay(label, levels[day] ?: 0, day == chosen) { onSelect(day) }
+        }
+    }
+}
+
+@Composable
+private fun ActivityDay(
+    label: String,
+    level: Int,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    val colors = Look.colors
+    val shape = RoundedCornerShape(4.dp)
+    val color = lerp(colors.sunken, colors.accent, level.toFloat() / ACTIVITY_LEVELS)
+    val outline = if (selected) Modifier.border(2.dp, colors.ink, shape) else Modifier
+    Box(
+        Modifier.size(ActivityCell)
+            .surface(shape, color)
+            .then(outline)
+            .clickable(onClick = onClick)
+            .semantics {
+                contentDescription = label
+                this.selected = selected
+            },
+    )
 }
 
 @Composable

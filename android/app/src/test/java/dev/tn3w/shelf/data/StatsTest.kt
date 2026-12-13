@@ -4,6 +4,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.time.DayOfWeek
 import java.time.LocalDate
 import java.time.Month
 import java.time.YearMonth
@@ -41,6 +42,34 @@ class StatsTest {
         assertEquals(YearMonth.of(YEAR, Month.JANUARY), recap.bestMonth?.month)
         assertEquals(day(1, 2) to 20, recap.bestDay)
         assertEquals(3, recap.readingDays)
+    }
+
+    @Test
+    fun activityLevelsFollowRankSoOneHugeDayDoesNotFadeTheRest() {
+        val days = listOf(10, 20, 30, 5000).withIndex()
+            .associate { (index, pages) -> day(1, index + 1) to pages }
+        assertEquals(listOf(1, 2, 3, 4), activityLevels(days).values.toList())
+        assertEquals(mapOf(day(1, 1) to 4), activityLevels(mapOf(day(1, 1) to 10)))
+    }
+
+    @Test
+    fun calendarWeeksCoverEachDayOfTheYearOnce() {
+        val nextYear = LocalDate.of(YEAR + 1, 1, 1)
+        DayOfWeek.entries.forEach { first ->
+            val weeks = calendarWeeks(YEAR, first, nextYear)
+            val expected = generateSequence(day(1, 1)) { it.plusDays(1) }
+                .takeWhile { it < nextYear }
+                .toList()
+            assertEquals(expected, weeks.flatten().filterNotNull())
+            assertTrue(weeks.all { it.size == 7 })
+            assertEquals(first, weeks[1].first()?.dayOfWeek)
+        }
+    }
+
+    @Test
+    fun calendarWeeksEndToday() {
+        val weeks = calendarWeeks(YEAR, DayOfWeek.MONDAY, day(2, 10))
+        assertEquals(day(2, 10), weeks.flatten().filterNotNull().last())
     }
 
     @Test

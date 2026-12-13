@@ -9,6 +9,8 @@ import java.time.Month
 import java.time.YearMonth
 import java.time.ZoneId
 import java.time.temporal.ChronoUnit
+import java.time.temporal.TemporalAdjusters
+import kotlin.math.ceil
 
 private const val PAGES_PER_HOUR = 40
 private const val SECONDS_PER_PAGE = 3600 / PAGES_PER_HOUR
@@ -16,6 +18,8 @@ private const val MAX_HEARD_STEP = 5
 private const val MARATHON_DAYS = 21
 private const val EXPLORER_GENRES = 5
 private const val DEVOTED_BOOKS = 3
+private const val DAYS_PER_WEEK = 7
+const val ACTIVITY_LEVELS = 4
 private val WEEKEND = setOf(DayOfWeek.SATURDAY, DayOfWeek.SUNDAY)
 
 fun heardSeconds(before: Int, after: Int) =
@@ -177,6 +181,29 @@ private fun genresOf(books: List<Saved>, genresOf: (Int) -> List<Tag>) = books
     .groupBy({ it.first }, { it.second })
     .map { (tag, books) -> GenreStats(tag, books) }
     .sortedByDescending { it.books.size }
+
+fun activityLevels(days: Map<LocalDate, Int>): Map<LocalDate, Int> {
+    val ranked = days.values.sorted()
+    return days.mapValues { (_, pages) ->
+        val rank = ranked.indexOfLast { it == pages }
+        ceil((rank + 1f) * ACTIVITY_LEVELS / ranked.size).toInt()
+    }
+}
+
+fun calendarWeeks(
+    year: Int,
+    firstDayOfWeek: DayOfWeek,
+    today: LocalDate = LocalDate.now(),
+): List<List<LocalDate?>> {
+    val start = LocalDate.of(year, Month.JANUARY, 1)
+    val end = minOf(LocalDate.of(year, Month.DECEMBER, 31), today)
+    val firstWeek = start.with(TemporalAdjusters.previousOrSame(firstDayOfWeek))
+    return generateSequence(firstWeek) { it.plusWeeks(1) }
+        .takeWhile { it <= end }
+        .map { week -> List(DAYS_PER_WEEK) { week.plusDays(it.toLong()) } }
+        .map { week -> week.map { day -> day.takeIf { it in start..end } } }
+        .toList()
+}
 
 fun recapOf(
     year: Int,
