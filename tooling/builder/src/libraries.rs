@@ -9,6 +9,7 @@ use crate::marc::{self, Marc};
 use crate::parallel;
 use crate::people;
 use crate::release;
+use crate::search::edit_distance;
 use crate::sidecar::{EDITION_CAP, Edition};
 use crate::tags::{self, Classes};
 use crate::{LANGUAGE_COUNT, LANGUAGES};
@@ -1040,6 +1041,8 @@ pub fn author_name(statement: &str) -> String {
 
 const CJK_ROLE_SUFFIXES: [&str; 12] =
     ["主編", "編著", "编著", "編", "编", "著", "譯", "译", "繪", "绘", "圖", "图"];
+/// `and others` after a name.
+const CJK_OTHERS: [&str; 5] = ["[ほか]", " ほか", " 他", " 等", " 외"];
 const AUTHOR_ROLES: [&str; 8] = [
     "narrator",
     "illustrator",
@@ -1050,6 +1053,8 @@ const AUTHOR_ROLES: [&str; 8] = [
     "eds.",
     "trans.",
 ];
+const SURNAME_TYPOS: usize = 1;
+const LONG_SURNAME: usize = 7;
 const LEGAL_SUFFIXES: [&str; 6] = ["ltd", "ltd.", "inc", "inc.", "s.a.", "gmbh"];
 const NAME_SUFFIXES: [&str; 7] = ["jr", "sr", "ii", "iii", "iv", "esq", "phd"];
 const NAME_PARTICLES: [&str; 14] = [
@@ -1114,7 +1119,9 @@ fn is_bracketed_role(text: &str) -> bool {
 }
 
 fn without_cjk_role(name: &str) -> &str {
-    let mut name = name.trim_end();
+    let name = name.trim_end();
+    let others = CJK_OTHERS.iter().find_map(|others| name.strip_suffix(others));
+    let mut name = others.unwrap_or(name).trim_end();
     while let Some((head, role)) =
         name.trim_end_matches(['〕', '］']).rsplit_once(['〔', '［'])
     {
@@ -1306,6 +1313,20 @@ pub fn name_key(name: &str) -> String {
     words.join(" ")
 }
 
+/// Two spellings of one surname after the same given names, as in
+/// `Yann Queffélec, Yann Queffbelec`.
+pub fn is_misspelt(name: &str, other: &str) -> bool {
+    let [name, other] = [name, other].map(|name| tokenize(&folded(name)));
+    let (Some((last, given)), Some((other_last, other_given))) =
+        (name.split_last(), other.split_last())
+    else {
+        return false;
+    };
+    let length = last.chars().count().min(other_last.chars().count());
+    let is_close = edit_distance(last, other_last, SURNAME_TYPOS) <= SURNAME_TYPOS;
+    !given.is_empty() && given == other_given && length >= LONG_SURNAME && is_close
+}
+
 pub fn writer_key(name: &str) -> String {
     let ordered = match name.split_once(", ") {
         Some((last, first)) => format!("{first} {last}"),
@@ -1319,6 +1340,21 @@ pub fn writer_key(name: &str) -> String {
     let spelled = given.iter().find(|word| word.chars().nth(1).is_some());
     let first = spelled.or(given.first()).unwrap_or(last);
     format!("{last} {}", first.chars().next().unwrap_or_default())
+}
+
+/// Whether two names can be one person's: the same surname and initial, or the written out
+/// words of one in the other (`Dekker Ted`, `Ted Dekker`).
+pub fn names_agree(name: &str, other: &str) -> bool {
+    let [own, others] = [name, other].map(|name| {
+        let mut words = tokenize(&folded(name));
+        words.retain(|word| word.chars().nth(1).is_some());
+        words
+    });
+    let has_all = |words: &[String], known: &[String]| {
+        words.len() > 1 && words.iter().all(|word| known.contains(word))
+    };
+    let is_contained = has_all(&own, &others) || has_all(&others, &own);
+    is_contained || writer_key(name) == writer_key(other)
 }
 
 fn title_hash(writer: &str, title: &str) -> u64 {
@@ -2071,6 +2107,7 @@ pub struct Library {
     generic: Generic,
     rarity: Rarity,
     authorities: HashMap<u32, Vec<String>>,
+    author_labels: HashMap<u32, Vec<(String, String)>>,
     newest: u16,
 }
 
@@ -2246,11 +2283,24 @@ fn original_key(original: &str) -> u64 {
     hash(&[match_key(original).as_bytes()])
 }
 
-fn named_authors(books: &[Book], authors: &Authors) -> HashMap<String, u32> {
+/// The authors of `books` by name, and by what Wikidata calls them in other languages if
+/// that is the name of one of them only.
+fn named_authors(
+    books: &[Book],
+    authors: &Authors,
+    labels: &HashMap<u32, Vec<(String, String)>>,
+) -> HashMap<String, u32> {
     let mut counts: HashMap<u32, u32> = HashMap::new();
     let open_library = books.iter().filter(|book| is_open_library(book.work));
     for &author in open_library.flat_map(|book| &book.authors) {
         *counts.entry(author).or_default() += 1;
+    }
+    let mut labelled: HashMap<String, Option<u32>> = HashMap::new();
+    for &author in counts.keys() {
+        for (_, label) in labels.get(&author).into_iter().flatten() {
+            let known = labelled.entry(name_key(label)).or_insert(Some(author));
+            *known = known.filter(|&known| known == author);
+        }
     }
     let mut best: HashMap<String, (u32, Reverse<u32>)> = HashMap::new();
     for (author, count) in counts {
@@ -2260,7 +2310,12 @@ fn named_authors(books: &[Book], authors: &Authors) -> HashMap<String, u32> {
         let entry = best.entry(name_key(known.name)).or_insert((count, Reverse(author)));
         *entry = (*entry).max((count, Reverse(author)));
     }
-    best.into_iter().map(|(name, (_, Reverse(author)))| (name, author)).collect()
+    let labelled = labelled.into_iter();
+    let mut named: HashMap<String, u32> =
+        labelled.filter_map(|(name, author)| Some((name, author?))).collect();
+    named.extend(best.into_iter().map(|(name, (_, Reverse(author)))| (name, author)));
+    named.remove("");
+    named
 }
 
 impl Library {
@@ -2330,6 +2385,11 @@ impl Library {
 
     pub fn link_authors(&mut self, authorities: HashMap<u32, Vec<String>>) {
         self.authorities = authorities;
+    }
+
+    /// Names of Open Library authors in other languages and scripts.
+    pub fn name_authors(&mut self, labels: HashMap<u32, Vec<(String, String)>>) {
+        self.author_labels = labels;
     }
 
     fn members(&self, group: usize) -> impl Iterator<Item = &Record> {
@@ -2692,7 +2752,7 @@ impl Library {
         books.extend(claimants);
         books.sort_unstable_by_key(|book| book.work);
         let winners = self.winners(books);
-        let mut names = named_authors(books, authors);
+        let mut names = named_authors(books, authors, &self.author_labels);
         let mut won: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
         for (group, winner) in winners.iter().enumerate() {
             if let Some(index) = winner {
@@ -2785,6 +2845,47 @@ impl Library {
 mod tests {
     use super::*;
     use crate::marc::Persons;
+
+    #[test]
+    fn authors_are_known_by_the_names_wikidata_gives_only_them() {
+        let mut authors = Authors::default();
+        let wrote =
+            |work, author| Book { work, authors: vec![author], ..Book::default() };
+        let books = [wrote(1, 7), wrote(2, 8)];
+        authors.add(7, "Naoki Matayoshi");
+        authors.add(8, "Naoki Sato");
+        let label = |name: &str| ("ja".to_string(), name.to_string());
+        let labels = HashMap::from([
+            (7, vec![label("又吉直樹"), label("直樹")]),
+            (8, vec![label("直樹")]),
+        ]);
+        let names = named_authors(&books, &authors, &labels);
+        assert_eq!(names.get(&name_key("又吉直樹")), Some(&7));
+        assert_eq!(names.get(&name_key("Naoki Sato")), Some(&8));
+        assert_eq!(names.get(&name_key("直樹")), None);
+    }
+
+    #[test]
+    fn names_of_one_person_agree() {
+        assert!(names_agree("Dekker Ted", "Ted Dekker"));
+        assert!(names_agree("J. Jamin", "Jules Célestin Jamin"));
+        assert!(!names_agree("Michael Morpurgo", "Viswanatha Satyanarayana"));
+        assert!(!names_agree("R. D. Davies", "D. R. Davies"));
+    }
+
+    #[test]
+    fn and_others_is_not_part_of_a_name() {
+        assert_eq!(normalized_name("佐藤正午 ほか"), "佐藤正午");
+        assert_eq!(normalized_name("佐藤正午"), "佐藤正午");
+    }
+
+    #[test]
+    fn misspelt_surnames_are_told_from_relatives() {
+        assert!(is_misspelt("Yann Queffélec", "Yann Queffbelec"));
+        assert!(!is_misspelt("Alice Provensen", "Martin Provensen"));
+        assert!(!is_misspelt("Anna Smith", "Anna Smyth"));
+        assert!(!is_misspelt("Queffélec", "Queffbelec"));
+    }
 
     #[test]
     fn formats_map_from_messy_physical_formats() {

@@ -36,11 +36,12 @@ const WORK_FIELDS: [&str; 7] = [
     "subtitle",
     "title",
 ];
-const EDITION_FIELDS: [&str; 21] = [
+const EDITION_FIELDS: [&str; 22] = [
     "by_statement",
     "contributions",
     "contributors",
     "covers",
+    "description",
     "dewey_decimal_class",
     "edition_name",
     "isbn_10",
@@ -486,6 +487,8 @@ fn first_cover(value: &Value) -> u32 {
 const PLACEHOLDER_YEARS: [u16; 2] = [1800, 1900];
 const SECONDS_PER_YEAR: u64 = 31_556_952;
 const LAUNCH_EDITIONS: usize = 10;
+/// Editions of works fewer people read are not searched for descriptions.
+const DESCRIBED_READERS: u32 = 3;
 const STRAY_YEARS: u16 = 5;
 
 static LATEST_YEAR: LazyLock<u16> = LazyLock::new(|| {
@@ -649,6 +652,28 @@ struct Names {
 }
 
 impl Names {
+    fn canonical(&self, mut id: u32) -> u32 {
+        while let Some(&next) = self.twins.get(&id) {
+            id = next;
+        }
+        id
+    }
+
+    fn name(&self, id: u32) -> &str {
+        self.entries.get(id as usize).map_or("", |entry| {
+            let start = entry.start as usize;
+            &self.text[start..start + entry.length as usize]
+        })
+    }
+
+    /// Makes two records one author, the one of `target`.
+    fn join(&mut self, id: u32, target: u32) {
+        let (id, target) = (self.canonical(id), self.canonical(target));
+        if id != target {
+            self.twins.insert(id, target);
+        }
+    }
+
     fn entry(&mut self, name: &str, birth: u16) -> AuthorEntry {
         let start = u32::try_from(self.text.len()).expect("author names under 4 GB");
         self.text.push_str(name);
@@ -686,11 +711,8 @@ impl Authors {
         Authors { names: self.names.clone(), local: names }
     }
 
-    pub fn canonical(&self, mut id: u32) -> u32 {
-        while let Some(&next) = self.names.twins.get(&id) {
-            id = next;
-        }
-        id
+    pub fn canonical(&self, id: u32) -> u32 {
+        self.names.canonical(id)
     }
 
     pub fn add(&mut self, id: u32, name: &str) {
@@ -734,37 +756,66 @@ fn is_corporate(author: &Value) -> bool {
     text(author, "entity_type") == "org" && text(author, "personal_name").is_empty()
 }
 
+struct AuthorRecord {
+    id: u32,
+    name: String,
+    birth: u16,
+    key: String,
+    wikidata: String,
+    quality: libraries::SpellingQuality,
+}
+
+fn author_record(line: &[u8]) -> Option<AuthorRecord> {
+    let author = json(line)?;
+    if is_corporate(&author) {
+        return None;
+    }
+    let name = libraries::normalized_name(latin_name(&author)?);
+    if name.is_empty() {
+        return None;
+    }
+    let wikidata = author.get("remote_ids").map(|ids| text(ids, "wikidata"));
+    Some(AuthorRecord {
+        id: ol_id(field(line, 1))?,
+        birth: year_of(text(&author, "birth_date")),
+        key: libraries::name_key(&name),
+        wikidata: wikidata.unwrap_or_default().to_string(),
+        quality: libraries::spelling_quality(&name),
+        name,
+    })
+}
+
+fn identity(key: &str, birth: u16) -> u64 {
+    libraries::hash(&[key.as_bytes(), &birth.to_le_bytes()])
+}
+
 pub fn authors(source: &str, redirects: &Redirects) -> Authors {
     let mut names = Names::default();
-    let parse = |line: &[u8]| {
-        let author = json(line)?;
-        if is_corporate(&author) {
-            return None;
-        }
-        let name = libraries::normalized_name(latin_name(&author)?);
-        if name.is_empty() {
-            return None;
-        }
-        let birth = year_of(text(&author, "birth_date"));
-        let key = libraries::name_key(&name);
-        let identity = (!key.is_empty())
-            .then(|| libraries::hash(&[key.as_bytes(), &birth.to_le_bytes()]));
-        let quality = libraries::spelling_quality(&name);
-        Some((ol_id(field(line, 1))?, name, birth, identity, quality))
-    };
     let mut firsts: HashMap<u64, (u32, libraries::SpellingQuality)> = HashMap::new();
-    scan(source, "authors", parse, |(id, name, birth, identity, quality)| {
-        if let Some(identity) = identity {
-            let (first, known) = *firsts.entry(identity).or_insert((id, quality));
+    let mut births: HashMap<u64, Option<u16>> = HashMap::new();
+    let mut linked: HashMap<String, Vec<AuthorRecord>> = HashMap::new();
+    scan(source, "authors", author_record, |author| {
+        let AuthorRecord { id, birth, quality, ref name, ref key, .. } = author;
+        if !key.is_empty() {
+            let (first, known) =
+                *firsts.entry(identity(key, birth)).or_insert((id, quality));
             let better = (quality, Reverse(id)) > (known, Reverse(first));
             let (representative, twin) = if better { (id, first) } else { (first, id) };
             if twin != representative {
                 names.twins.insert(twin, representative);
-                firsts.insert(identity, (representative, quality.max(known)));
+                let best = (representative, quality.max(known));
+                firsts.insert(identity(key, birth), best);
             }
         }
-        let entry = names.entry(&name, birth);
+        if birth > 0 && !key.is_empty() {
+            let only = births.entry(identity(key, 0)).or_insert(Some(birth));
+            *only = only.filter(|&known| known == birth);
+        }
+        let entry = names.entry(name, birth);
         *slot(&mut names.entries, id) = entry;
+        if !author.wikidata.is_empty() {
+            linked.entry(author.wikidata.clone()).or_default().push(author);
+        }
     });
     for &from in redirects.authors.keys() {
         let target = redirects.author(from);
@@ -772,6 +823,34 @@ pub fn authors(source: &str, redirects: &Redirects) -> Authors {
             names.entries.get(from as usize).is_none_or(|entry| entry.length == 0);
         if unnamed && !redirects.authors.contains_key(&target) {
             names.twins.insert(from, target);
+        }
+    }
+    let mut linked: Vec<Vec<AuthorRecord>> = linked.into_values().collect();
+    linked.sort_unstable_by_key(|records| records[0].id);
+    for records in &linked {
+        let rank = |author: &&AuthorRecord| {
+            let (flaws, _) = author.quality;
+            let is_direct = !author.name.contains(',');
+            (author.birth > 0, is_direct, flaws, Reverse(author.id))
+        };
+        let Some(best) = records.iter().max_by_key(rank) else {
+            continue;
+        };
+        let agreeing = records
+            .iter()
+            .filter(|author| libraries::names_agree(&author.name, &best.name));
+        for author in agreeing {
+            names.join(author.id, best.id);
+            let undated = identity(&author.key, 0);
+            let is_only = births.get(&undated).is_some_and(Option::is_some);
+            let namesake = firsts.get(&undated).filter(|_| author.birth > 0 && is_only);
+            let agrees = |id| libraries::names_agree(names.name(id), &best.name);
+            let is_full = author.key.contains(' ');
+            if let Some(&(namesake, _)) =
+                namesake.filter(|found| is_full && agrees(found.0))
+            {
+                names.join(namesake, best.id);
+            }
         }
     }
     Authors { names: Arc::new(names), local: HashMap::new() }
@@ -895,6 +974,7 @@ pub struct Titles {
     publisher_editions: HashMap<u32, u32>,
     claimed_covers: Vec<bool>,
     pub contributors: HashMap<u32, Vec<(usize, people::Credit)>>,
+    descriptions: HashMap<u32, Vec<(usize, String)>>,
 }
 
 impl Titles {
@@ -906,6 +986,24 @@ impl Titles {
             let named = catalog::series_key(title) == catalog::series_key(series);
             !named && !catalog::is_foreign_title(title, language)
         })
+    }
+
+    /// The longest description of an edition per language.
+    pub fn descriptions(&self, work: u32) -> &[(usize, String)] {
+        self.descriptions.get(&work).map_or(&[], Vec::as_slice)
+    }
+
+    fn describe(&mut self, work: u32, text: &str, built: &Built) {
+        let language = catalog::detect_language(text);
+        let Some(language) = language.filter(|&at| built.get(at) == Some(&true)) else {
+            return;
+        };
+        let known = self.descriptions.entry(work).or_default();
+        match known.iter_mut().find(|(at, _)| *at == language) {
+            Some((_, longest)) if longest.len() >= text.len() => {}
+            Some((_, longest)) => *longest = text.to_string(),
+            None => known.push((language, text.to_string())),
+        }
     }
 
     pub fn of(&self, work: u32) -> &[TitleRecord] {
@@ -1137,6 +1235,7 @@ struct Edition {
     covers: Vec<u32>,
     isbns: Vec<u32>,
     contributors: Vec<(&'static str, String)>,
+    description: String,
 }
 
 fn edition_readers(source: &str) -> HashMap<u32, u16> {
@@ -1302,9 +1401,12 @@ fn edition_from(
     edition: &Value,
     shapes: &Shapes,
     readers: &HashMap<u32, u16>,
+    signals: &HashMap<u32, Signal>,
     redirects: &Redirects,
 ) -> Option<Edition> {
     let work = redirects.work(ol_id(keys(edition, "works").next()?.as_bytes())?);
+    let signal = signals.get(&work);
+    let is_read = signal.is_some_and(|signal| signal.readers() >= DESCRIBED_READERS);
     let mut facts = Facts { editions: 1, ..Facts::default() };
     for key in keys(edition, "languages") {
         facts.languages |= catalog::language_bit(key);
@@ -1358,6 +1460,10 @@ fn edition_from(
         },
         isbns: isbns(edition).filter_map(catalog::isbn_key).collect(),
         contributors,
+        description: match is_read {
+            true => catalog::clean_description(description_of(edition)),
+            false => String::new(),
+        },
     })
 }
 
@@ -1389,6 +1495,7 @@ impl Collected {
         for &cover in &edition.covers {
             *slot(&mut titles.claimed_covers, cover) = true;
         }
+        titles.describe(edition.work, &edition.description, &self.built);
         let counts = edition.facts.language_editions.iter().enumerate();
         let wanted =
             counts.filter(|(language, count)| **count > 0 && self.built[*language]);
@@ -1436,6 +1543,7 @@ impl Collected {
 pub fn editions(
     source: &str,
     groups: &[Built],
+    signals: &HashMap<u32, Signal>,
     redirects: &Redirects,
 ) -> (WorkFacts, Shapes, Vec<(Titles, Isbns)>) {
     let mut facts = WorkFacts::default();
@@ -1448,7 +1556,7 @@ pub fn editions(
         "editions",
         |line| {
             let edition = json_fields(line, &EDITION_FIELDS)?;
-            edition_from(&edition, &shapes, &readers, redirects)
+            edition_from(&edition, &shapes, &readers, signals, redirects)
         },
         |edition| {
             facts.absorb(edition.work, &edition.facts);
@@ -1549,8 +1657,11 @@ fn author_ids(work: &Value, authors: &Authors) -> Vec<u32> {
         .map(|id| authors.canonical(id))
         .filter(|&id| authors.get(id).is_some());
     let mut ids: Vec<u32> = Vec::new();
+    let name = |id: u32| authors.get(id).map_or("", |author| author.name);
     for id in known {
-        if !ids.contains(&id) {
+        let is_repeated =
+            |&other: &u32| other == id || libraries::is_misspelt(name(other), name(id));
+        if !ids.iter().any(is_repeated) {
             ids.push(id);
         }
     }
@@ -1777,6 +1888,55 @@ mod tests {
     }
 
     #[test]
+    fn the_longest_description_of_each_built_language_is_kept() {
+        let mut built = [false; LANGUAGE_COUNT];
+        built[0] = true;
+        let mut titles = Titles::default();
+        let long = "This is the story of a boy who finds that he can be a fox.";
+        for text in ["It is the story of a fox.", long, "It was the fox.", ""] {
+            titles.describe(7, text, &built);
+        }
+        let german = "Das ist die Geschichte von einem Jungen und einem Fuchs.";
+        titles.describe(7, german, &built);
+        assert_eq!(titles.descriptions(7), [(0, long.to_string())]);
+        assert!(titles.descriptions(8).is_empty());
+    }
+
+    #[test]
+    fn records_of_one_person_join_and_namesakes_stay_apart() {
+        let directory =
+            std::env::temp_dir().join(format!("authors-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let line = |id: u32, name: &str, birth: &str, wikidata: &str| {
+            let author = serde_json::json!({
+                "name": name,
+                "birth_date": birth,
+                "remote_ids": {"wikidata": wikidata},
+            });
+            format!("/type/author\t/authors/OL{id}A\t1\t2026-11-30\t{author}\n")
+        };
+        let lines = [
+            line(1, "Bram Stoker", "1847", "Q1"),
+            line(2, "Bram Stoker", "", ""),
+            line(3, "Naoki Matayoshi", "1980", "Q2"),
+            line(4, "Matayoshi Naoki", "", "Q2"),
+            line(5, "John Murray", "1778", "Q3"),
+            line(6, "John Murray", "1841", ""),
+            line(7, "John Murray", "", ""),
+            line(8, "Jane Roe", "1950", ""),
+            line(9, "Jane Roe", "", ""),
+            line(10, "Michael Morpurgo", "", "Q1"),
+            line(11, "D. R. Davies", "1889", "Q4"),
+            line(12, "R. D. Davies", "", ""),
+        ];
+        write_dump(&directory, "authors", &lines);
+        let authors = authors(&directory.to_string_lossy(), &Redirects::default());
+        let canonical: Vec<u32> = (1..=12).map(|id| authors.canonical(id)).collect();
+        assert_eq!(canonical, [1, 1, 3, 3, 5, 6, 7, 8, 9, 10, 11, 12]);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
     fn a_stray_year_before_a_launch_with_many_editions_is_ignored() {
         let launch = |stray: &[u16], year| [stray, &[year; LAUNCH_EDITIONS]].concat();
         assert_eq!(launch_year(2019, &launch(&[2019], 2021)), 2021);
@@ -1824,8 +1984,9 @@ mod tests {
                 "translated_by": listed(translator),
             });
             let readers = HashMap::new();
-            let edition =
-                edition_from(&value, &Shapes::default(), &readers, &Redirects::default());
+            let (shapes, redirects) = (Shapes::default(), Redirects::default());
+            let signals = HashMap::new();
+            let edition = edition_from(&value, &shapes, &readers, &signals, &redirects);
             edition.expect("edition").facts.translated_languages
         };
         let german = 1 << crate::language_index("de");

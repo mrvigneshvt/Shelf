@@ -102,6 +102,11 @@ fn native_description<'a>(job: &Job<'a>, book: &'a Book) -> Option<&'a str> {
     if !book.description.is_empty() && book.description_language == Some(job.language) {
         return Some(&book.description);
     }
+    let mut editions = job.titles.descriptions(book.work).iter();
+    let edition = editions.find(|(language, _)| *language == job.language);
+    if let Some((_, text)) = edition {
+        return Some(text);
+    }
     let library = job.details.get(&book.work).and_then(|details| {
         let mut found = details.descriptions.iter();
         found.find(|(language, _)| *language == job.language)
@@ -542,6 +547,7 @@ fn descriptions(
     let gutenberg = gutenberg.map(|book| (english, book.summary.clone()));
     let candidates = native
         .into_iter()
+        .chain(job.titles.descriptions(book.work).iter().cloned())
         .chain(library)
         .chain(gutenberg)
         .chain(translated.map(|(language, text)| (language, text.to_string())));
@@ -819,6 +825,7 @@ fn scan_group(
     languages.iter().for_each(|&language| built[language] = true);
 
     library.link_authors(base.enrichment.wikidata.authors.clone());
+    library.name_authors(base.enrichment.wikidata.author_labels.clone());
     timed("match library editions", || library.match_editions(&isbns));
     let context = Context {
         signals: &base.signals,
@@ -887,14 +894,15 @@ fn scan_base(options: &Build, groups: &[Built]) -> (Base, Vec<(Titles, Isbns)>) 
         (options.wikidata.as_deref(), options.gutenberg.as_deref());
     let redirects = dumps::redirects(source);
     let redirects = &redirects;
-    thread::scope(|scope| {
-        let signals = scope.spawn(|| dumps::signals(source, redirects));
+    let signals = dumps::signals(source, redirects);
+    let (base, editions) = thread::scope(|scope| {
         let authors = scope.spawn(|| dumps::authors(source, redirects));
-        let editions = scope.spawn(|| dumps::editions(source, groups, redirects));
+        let editions =
+            scope.spawn(|| dumps::editions(source, groups, &signals, redirects));
         let (wikidata, gutenberg) = Enrichment::load(wikidata, gutenberg);
         let (facts, shapes, editions) = editions.join().expect("editions");
         let base = Base {
-            signals: signals.join().expect("signals"),
+            signals: HashMap::new(),
             facts,
             shapes,
             authors: authors.join().expect("authors"),
@@ -902,7 +910,8 @@ fn scan_base(options: &Build, groups: &[Built]) -> (Base, Vec<(Titles, Isbns)>) 
             enrichment: Enrichment { wikidata, ..Enrichment::default() },
         };
         (base, editions)
-    })
+    });
+    (Base { signals, ..base }, editions)
 }
 
 /// Builds every pending language of `options` into its output directory. A language is

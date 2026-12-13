@@ -361,11 +361,13 @@ title + writer (surname, first initial) → one book.
 Cleaning (all sources): control/zero-width chars, mojibake, entities fixed; MARC
 `/ responsibility`, store suffixes, `(Series #2)` tails dropped (tail → series); junk and
 low-content titles rejected. Authors normalized (`Last, First`, roles, dates, caps);
-same-name Open Library authors merged. Kids pack skips horror/thriller unless
+same-name Open Library authors merged, also an undated record with its only dated namesake and
+records sharing a Wikidata id, if the names agree (`names_agree`). Kids pack skips horror/thriller unless
 picture-book/middle-grade.
 
 Descriptions (works scoring ≥ `DESCRIPTION_MIN_SCORE` in the catalogue language), native
-first: Open Library text in that language → best library text in that language (MARC 520,
+first: Open Library text in that language → longest edition text in it (works with ≥ 3
+readers) → best library text in that language (MARC 520,
 UNIMARC 330, Libris, CiNii; every record scored: length, names the title,
 ≥ 3 ` -- `/` ; ` contents separators −600, cut mid-sentence −700; language detected from
 the text, else the record's) → Gutenberg summary (English) → NLLB translation of the Open

@@ -281,6 +281,45 @@ const STOP_WORDS: [&str; SOURCE_LANGUAGES.len()] = [
     "yra kaip jis jie buvo bus apie prie nuo iki savo labai kuris kuri",
 ];
 
+/// Function words of other languages in `STOP_WORDS` that titles of a language use at
+/// least a fifth as often, counted in Open Library editions.
+const SHARED_WORDS: [(&str, &str); 14] = [
+    ("en", "over plus non see bus pole bio come sue per"),
+    ("de", "in was es her will waren"),
+    ("fr", "que entre non"),
+    ("es", "mis está"),
+    ("it", "il in le al con all lo sua su bio tema"),
+    ("pt", "para das as sobre que por como ou mais entre este"),
+    ("nl", "in der den is als was er wie"),
+    ("sv", "den på ved eller per"),
+    ("pl", "jako nad je"),
+    ("fi", "ja on ei alla"),
+    ("da", "for den er over"),
+    ("no", "for den er over"),
+    ("tr", "para din iki"),
+    ("ca", "al las seda"),
+];
+
+/// Capital letters in one word that make a title shouted instead of capitalized.
+const SHOUTED_LETTERS: usize = 4;
+
+/// Words written small inside titles of languages that only capitalize names.
+const SMALL_WORDS: [(&str, &str); 5] = [
+    (
+        "fr",
+        "le la les un une de du des et ou en au aux à dans sur pour par avec sans \
+            qui que elle il",
+    ),
+    ("es", "el la los las un una de del y e o en a al con por para sin que su sus"),
+    (
+        "it",
+        "il lo la i gli le un una di del della dei delle degli da dal e o in nel \
+            nella con per su che non",
+    ),
+    ("pt", "o a os as um uma de do da dos das e ou em no na nos nas com por para que"),
+    ("ca", "el la els les un una de del dels i o en a al amb per que"),
+];
+
 const CYRILLIC_LETTERS: [(&str, Option<&str>); 4] =
     [("ўѓќѕ", None), ("ђјљњћџ", Some("sr")), ("іїєґ", Some("uk")), ("ыэё", Some("ru"))];
 const SOFT_VOWELS: &str = "еёюя";
@@ -1172,12 +1211,29 @@ fn is_kindred(left: usize, right: usize) -> bool {
     KINDRED_LANGUAGES.contains(&pair) || KINDRED_LANGUAGES.contains(&(pair.1, pair.0))
 }
 
+/// Whether a title has function words of other languages only. Words the language of the
+/// catalogue uses too (`es` in German, `over` in English) prove nothing.
 pub fn is_foreign_title(title: &str, language: usize) -> bool {
-    let (hits, words) = stop_word_hits(title);
-    let foreign = hits.iter().enumerate().any(|(other, &count)| {
-        other != language && count > 0 && !is_kindred(other, language)
-    });
-    words >= FOREIGN_TITLE_WORDS && hits[language] == 0 && foreign
+    let code = SOURCE_LANGUAGES[language];
+    let shared = SHARED_WORDS.iter().find(|(known, _)| *known == code);
+    let is_shared = |word: &str| {
+        let word = word.to_lowercase();
+        shared.is_some_and(|(_, words)| words.split(' ').any(|known| known == word))
+    };
+    let words: Vec<&str> = title
+        .split(|character: char| !character.is_alphabetic())
+        .filter(|word| !word.is_empty())
+        .collect();
+    let is_foreign = |word: &&str| {
+        let languages = stop_word_languages(word);
+        let mut others =
+            (0..SOURCE_LANGUAGES.len()).filter(|&at| languages >> at & 1 == 1);
+        others.any(|other| !is_kindred(other, language)) && !is_shared(word)
+    };
+    let is_own = |word: &&str| stop_word_languages(word) >> language & 1 == 1;
+    words.len() >= FOREIGN_TITLE_WORDS
+        && !words.iter().any(is_own)
+        && words.iter().any(is_foreign)
 }
 
 /// A Wikidata label in the catalogue's language for a title that is still English
@@ -1619,6 +1675,29 @@ fn tidy_title(title: &str) -> String {
     title.strip_suffix('.').filter(|_| dotted).unwrap_or(title).to_string()
 }
 
+/// `Veiller Sur Elle` → `Veiller sur elle`, for titles with every word capitalized.
+fn with_small_words(title: &str, code: &str) -> String {
+    let small = SMALL_WORDS.iter().find(|(known, _)| *known == code);
+    let is_capitalized = |word: &str| {
+        let shouted = word.chars().filter(|letter| letter.is_uppercase()).count();
+        !word.starts_with(char::is_lowercase) && shouted < SHOUTED_LETTERS
+    };
+    let words: Vec<&str> = title.split(' ').collect();
+    let Some((_, small)) =
+        small.filter(|_| words.iter().all(|word| is_capitalized(word)))
+    else {
+        return title.to_string();
+    };
+    let mut starts = true;
+    let written = words.into_iter().map(|word| {
+        let lowered = word.to_lowercase();
+        let is_small = !starts && small.split_whitespace().any(|known| known == lowered);
+        starts = word.ends_with([':', '.', '!', '?', '-', '–', '/', ';']);
+        if is_small { lowered } else { word.to_string() }
+    });
+    written.collect::<Vec<_>>().join(" ")
+}
+
 fn is_shouted(title: &str) -> bool {
     let mut letters = title.chars().filter(|character| character.is_alphabetic());
     title.split_whitespace().count() >= 2 && letters.all(char::is_uppercase)
@@ -1919,6 +1998,7 @@ impl<'a> Resolver<'a> {
         let cover = preferred.or(english).map(|(_, _, cover)| cover).or(fallback);
         let code = LANGUAGES[self.language];
         let title = self.unshouted(title, &records, code);
+        let title = with_small_words(&title, code);
         let (title, alternate) = match indic_script(&title, code) {
             Some(script) if alternate.is_empty() => (script, title),
             Some(script) => (script, alternate),
@@ -2754,6 +2834,38 @@ mod tests {
         };
         assert_eq!(tally(ballots(3)).unwrap().spelling, "The Trial");
         assert_eq!(tally(ballots(1)).unwrap().spelling, "Trial");
+    }
+
+    #[test]
+    fn words_two_languages_share_do_not_make_a_title_foreign() {
+        let foreign = |title, code| is_foreign_title(title, crate::language_index(code));
+        for (title, code) in [
+            ("Moon over Manifest", "en"),
+            ("Es geht uns gut", "de"),
+            ("Sanning eller konsekvens", "sv"),
+            ("Il teatro indiano antico", "it"),
+            ("Da Terra para a Lua", "pt"),
+            ("Werkwoorden in de Bijbel", "nl"),
+        ] {
+            assert!(!foreign(title, code), "{title}");
+        }
+        assert!(foreign("The Man in the Moon", "de"));
+        assert!(foreign("Banking on Him", "it"));
+        assert!(foreign("Die Frage der Anlage", "sv"));
+    }
+
+    #[test]
+    fn function_words_are_small_where_only_names_are_capitalized() {
+        assert_eq!(with_small_words("Veiller Sur Elle", "fr"), "Veiller sur elle");
+        assert_eq!(with_small_words("Le Rêve Du Jaguar", "fr"), "Le Rêve du Jaguar");
+        assert_eq!(with_small_words("Ida: Una Vida", "es"), "Ida: Una Vida");
+        for (title, code) in [
+            ("Viaje a Los Angeles", "es"),
+            ("Of Mice And Men", "en"),
+            ("VAINCRE LE TERRORISME PAR LE CIVISME", "fr"),
+        ] {
+            assert_eq!(with_small_words(title, code), title);
+        }
     }
 
     #[test]
