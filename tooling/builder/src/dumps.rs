@@ -827,6 +827,8 @@ pub fn authors(source: &str, redirects: &Redirects) -> Authors {
     }
     let mut linked: Vec<Vec<AuthorRecord>> = linked.into_values().collect();
     linked.sort_unstable_by_key(|records| records[0].id);
+    let ids = linked.iter().flatten().map(|author| names.canonical(author.id));
+    let identified: HashSet<u32> = ids.collect();
     for records in &linked {
         let rank = |author: &&AuthorRecord| {
             let (flaws, _) = author.quality;
@@ -845,9 +847,10 @@ pub fn authors(source: &str, redirects: &Redirects) -> Authors {
             let is_only = births.get(&undated).is_some_and(Option::is_some);
             let namesake = firsts.get(&undated).filter(|_| author.birth > 0 && is_only);
             let agrees = |id| libraries::names_agree(names.name(id), &best.name);
+            let is_unknown = |id| !identified.contains(&names.canonical(id));
             let is_full = author.key.contains(' ');
             if let Some(&(namesake, _)) =
-                namesake.filter(|found| is_full && agrees(found.0))
+                namesake.filter(|found| is_full && is_unknown(found.0) && agrees(found.0))
             {
                 names.join(namesake, best.id);
             }
@@ -1587,6 +1590,8 @@ pub struct Book {
     pub description_language: Option<usize>,
     pub covers: Vec<u32>,
     pub year: u16,
+    /// The earliest year an edition names.
+    pub first_edition: u16,
     pub editions: u16,
     pub signal: Signal,
     pub scores: [f32; LANGUAGE_COUNT],
@@ -1609,6 +1614,7 @@ impl Default for Book {
             description_language: None,
             covers: Vec::new(),
             year: 0,
+            first_edition: 0,
             editions: 0,
             signal: Signal::default(),
             scores: [0.0; LANGUAGE_COUNT],
@@ -1782,6 +1788,7 @@ fn book_from(id: u32, work: &Value, context: &Context) -> Option<Book> {
         authors,
         covers: work_covers(work, context.shapes),
         year,
+        first_edition: first_year,
         editions: facts.editions,
         signal,
         scores,
@@ -1928,11 +1935,13 @@ mod tests {
             line(10, "Peter Vik", "", "Q1"),
             line(11, "D. R. Lund", "1889", "Q4"),
             line(12, "R. D. Lund", "", ""),
+            line(13, "J. Olaf Dahl", "1816", "Q5"),
+            line(14, "Olaf J. Dahl", "", "Q6"),
         ];
         write_dump(&directory, "authors", &lines);
         let authors = authors(&directory.to_string_lossy(), &Redirects::default());
-        let canonical: Vec<u32> = (1..=12).map(|id| authors.canonical(id)).collect();
-        assert_eq!(canonical, [1, 1, 3, 3, 5, 6, 7, 8, 9, 10, 11, 12]);
+        let canonical: Vec<u32> = (1..=14).map(|id| authors.canonical(id)).collect();
+        assert_eq!(canonical, [1, 1, 3, 3, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]);
         std::fs::remove_dir_all(directory).unwrap();
     }
 

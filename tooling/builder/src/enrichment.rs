@@ -230,12 +230,14 @@ impl Wikidata {
     }
 
     /// Adds the themes a work's Wikidata main subjects and genres name to its book.
-    /// Years editors checked replace those counted from editions.
+    /// Takes the years of Wikidata, except where an edition is older: those items often
+    /// describe a later edition or a translation.
     pub fn correct_years(&self, books: &mut [Book]) {
         for book in books {
-            let linked = self.works.get(&book.work);
-            if let Some(linked) = linked.filter(|linked| linked.year > 0) {
-                book.year = linked.year;
+            let year = self.works.get(&book.work).map_or(0, |linked| linked.year);
+            let is_first = book.first_edition == 0 || year <= book.first_edition;
+            if year > 0 && is_first {
+                book.year = year;
             }
         }
     }
@@ -387,10 +389,16 @@ mod tests {
         let linked = |year| WikidataWork { year, ..WikidataWork::default() };
         let works = HashMap::from([(1, linked(1951)), (2, linked(0))]);
         let wikidata = Wikidata { works, ..Wikidata::default() };
-        let book = |work| Book { work, year: 1945, ..Book::default() };
-        let mut books = [book(1), book(2), book(3)];
+        let book = |work, first_edition| Book {
+            work,
+            year: 1945,
+            first_edition,
+            ..Book::default()
+        };
+        let mut books =
+            [book(1, 1951), book(1, 0), book(1, 1946), book(2, 1951), book(3, 1951)];
         wikidata.correct_years(&mut books);
-        assert_eq!(books.map(|book| book.year), [1951, 1945, 1945]);
+        assert_eq!(books.map(|book| book.year), [1951, 1951, 1945, 1945, 1945]);
     }
 
     #[test]

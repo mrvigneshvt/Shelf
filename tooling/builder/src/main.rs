@@ -38,6 +38,9 @@ const CORE_BYTES: usize = 3_000_000;
 const CORE_WORKS: usize = 20_000;
 const ESTIMATED_BYTES_PER_WORK: usize = 70;
 const FITTING_ROUNDS: usize = 7;
+const DISPLACING_ROUNDS: usize = 3;
+/// Well read works have descriptions and more ISBNs, so they take the room of several.
+const DISPLACED_PER_WORK: usize = 3;
 const PAGES_FILE_BYTES: usize = 25 * 1024 * 1024;
 const FILL_TARGET: f64 = 0.985;
 const FILLED_ENOUGH: f64 = 0.97;
@@ -302,6 +305,44 @@ fn fit(job: &Job, entries: &[Entry]) -> (usize, usize, Merged) {
     best.unwrap_or((0, 0, merged))
 }
 
+fn is_well_read(entry: &Entry) -> bool {
+    entry.score >= DESCRIPTION_MIN_SCORE
+}
+
+/// Takes the `count` least read works of the release before out of `entries`.
+fn displace(entries: &mut Vec<Entry>, count: usize) {
+    let is_weak = |entry: &Entry| entry.sticky.is_some() && !is_well_read(entry);
+    let weak = entries.iter().enumerate().filter(|(_, entry)| is_weak(entry));
+    let mut weak: Vec<(usize, f32)> =
+        weak.map(|(index, entry)| (index, entry.score)).collect();
+    weak.sort_by(|a, b| a.1.total_cmp(&b.1).then(b.0.cmp(&a.0)));
+    let displaced: HashSet<usize> =
+        weak.into_iter().take(count).map(|(index, _)| index).collect();
+    let mut index = 0;
+    entries.retain(|_| {
+        index += 1;
+        !displaced.contains(&(index - 1))
+    });
+}
+
+/// Fits a catalogue. Published works stay, but where they leave no room for new well read
+/// ones the least read make way.
+fn fit_well_read(job: &Job, entries: &mut Vec<Entry>) -> (usize, usize, Merged) {
+    let is_wanted = |entry: &&Entry| entry.sticky.is_none() && is_well_read(entry);
+    let wanted = entries.iter().filter(is_wanted).count();
+    let mut fitted = fit(job, entries);
+    for _ in 0..DISPLACING_ROUNDS {
+        let missing = wanted.saturating_sub(fitted.0);
+        if missing == 0 {
+            break;
+        }
+        eprintln!("{}: no room for {missing} well read works", LANGUAGES[job.language]);
+        displace(entries, DISPLACED_PER_WORK * missing);
+        fitted = fit(job, entries);
+    }
+    fitted
+}
+
 fn publish(job: &Job, pack: &str, bytes: &[u8]) -> Published {
     let file = format!("{}-{pack}-{}.bin", LANGUAGES[job.language], job.month);
     assert!(
@@ -414,7 +455,7 @@ fn build_language(job: &Job) -> Option<Vec<Published>> {
     let aliases = libraries::with_merges(job.aliases, &merged);
     let job = &Job { aliases: &aliases, ..*job };
     let (limit, core_limit, merged) =
-        timed(&format!("{code} fit"), || fit(job, &entries));
+        timed(&format!("{code} fit"), || fit_well_read(job, &mut entries));
     if job.previous.is_some_and(|previous| release::previous_merged(previous) != merged) {
         eprintln!("{}: pack merge changed, rebasing", LANGUAGES[language]);
         return None;
@@ -1011,6 +1052,29 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_least_read_published_works_make_way() {
+        let entry = |book, score, sticky| {
+            let mut entry = Entry::default();
+            (entry.book, entry.score, entry.sticky) = (book, score, sticky);
+            entry
+        };
+        let mut entries = vec![
+            entry(0, 900.0, Some(1)),
+            entry(1, 800.0, None),
+            entry(2, 160.0, Some(1)),
+            entry(3, 155.0, Some(1)),
+            entry(4, 150.0, None),
+        ];
+        displace(&mut entries, 1);
+        let books = |entries: &[Entry]| -> Vec<usize> {
+            entries.iter().map(|entry| entry.book).collect()
+        };
+        assert_eq!(books(&entries), [0, 1, 2, 4]);
+        displace(&mut entries, 9);
+        assert_eq!(books(&entries), [0, 1, 4]);
+    }
 
     #[test]
     fn the_largest_pack_caps_the_budget_at_the_mirror_limit() {
