@@ -56,7 +56,7 @@ const MAX_NOTE: usize = 500;
 const MAX_WAITING: usize = 5000;
 const MAX_WAITING_PER_EDITOR: usize = 250;
 const RECENT: usize = 50;
-const MAX_IMAGE: usize = 20 << 20;
+const MAX_IMAGE: usize = 8 << 20;
 /// Uploads nobody accepted are deleted after this time.
 const KEPT_UPLOADS: Duration = Duration::from_secs(60 * 86_400);
 const MAX_UPLOADS: usize = 10_000;
