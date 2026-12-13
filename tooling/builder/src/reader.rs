@@ -927,8 +927,11 @@ pub fn current_segments(segments: Vec<Segment>) -> Vec<Segment> {
         chains.into_iter().flat_map(|(_, chain)| current_chain(chain)).collect();
     let pack_order =
         |segment: &Segment| PACKS.iter().position(|&pack| pack == segment.pack);
+    let is_website = |segment: &Segment| segment.pack == WEB;
     current.sort_by(|a, b| {
-        release_order(&a.month, &b.month)
+        is_website(a)
+            .cmp(&is_website(b))
+            .then(release_order(&a.month, &b.month))
             .then(a.is_base().cmp(&b.is_base()).reverse())
             .then(pack_order(a).cmp(&pack_order(b)))
     });

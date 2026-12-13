@@ -486,27 +486,18 @@ fn first_cover(value: &Value) -> u32 {
 
 const PLACEHOLDER_YEARS: [u16; 2] = [1800, 1900];
 const SECONDS_PER_YEAR: u64 = 31_556_952;
-const LAUNCH_EDITIONS: usize = 10;
+const LAUNCH_EDITIONS: u8 = 10;
 /// Editions of works fewer people read are not searched for descriptions.
 const DESCRIBED_READERS: u32 = 3;
-const STRAY_YEARS: u16 = 5;
+/// Enough editions of a launch when none came out in the years since the stray one.
+const LAUNCH_EDITIONS_AFTER_GAP: u8 = 6;
+const STRAY_YEARS: usize = 5;
 
 static LATEST_YEAR: LazyLock<u16> = LazyLock::new(|| {
     let since_epoch = SystemTime::now().duration_since(UNIX_EPOCH);
     let years = since_epoch.map_or(0, |elapsed| elapsed.as_secs() / SECONDS_PER_YEAR);
     1971 + years as u16
 });
-
-/// The `first` year of a work, or when many of its editions came out soon after a year
-/// only one of them names. `years` are those of its editions in the built languages.
-fn launch_year(first: u16, years: &[u16]) -> u16 {
-    let named = |wanted: u16| years.iter().filter(|&&year| year == wanted).count();
-    if named(first) != 1 {
-        return first;
-    }
-    let mut later = first + 1..=first + STRAY_YEARS;
-    later.find(|&year| named(year) >= LAUNCH_EDITIONS).unwrap_or(first)
-}
 
 /// Whether an author born in `birth`, 0 if unknown, was old enough to write.
 pub fn could_write(year: u16, birth: u16) -> bool {
@@ -949,6 +940,8 @@ pub struct Facts {
     pub languages: u64,
     pub translated_languages: u64,
     pub first_year: u16,
+    /// Editions besides the first one, by the years they came out after `first_year`.
+    pub further_editions: [u8; STRAY_YEARS + 1],
     pub flags: u8,
     pub classes: Classes,
 }
@@ -961,6 +954,7 @@ impl Default for Facts {
             languages: 0,
             translated_languages: 0,
             first_year: 0,
+            further_editions: [0; STRAY_YEARS + 1],
             flags: 0,
             classes: Classes::default(),
         }
@@ -976,12 +970,50 @@ impl Facts {
         }
         self.languages |= other.languages;
         self.translated_languages |= other.translated_languages;
-        let earlier = self.first_year == 0 || other.first_year < self.first_year;
-        if other.first_year > 0 && earlier {
-            self.first_year = other.first_year;
-        }
+        self.absorb_years(other);
         self.flags |= other.flags;
         self.classes.absorb(other.classes);
+    }
+
+    fn absorb_years(&mut self, other: &Facts) {
+        if other.first_year == 0 {
+            return;
+        }
+        if self.first_year == 0 {
+            self.first_year = other.first_year;
+            self.further_editions = other.further_editions;
+            return;
+        }
+        let first = self.first_year.min(other.first_year);
+        let mut further = [0u8; STRAY_YEARS + 1];
+        for facts in [&*self, other] {
+            let offset = usize::from(facts.first_year - first);
+            let counts = further.iter_mut().skip(offset).zip(facts.further_editions);
+            counts.for_each(|(count, more)| *count = count.saturating_add(more));
+        }
+        let second = usize::from(self.first_year.abs_diff(other.first_year));
+        if let Some(count) = further.get_mut(second) {
+            *count = count.saturating_add(1);
+        }
+        self.first_year = first;
+        self.further_editions = further;
+    }
+
+    /// The first year, or when many editions came out soon after a year only one of them
+    /// names, the year of those.
+    fn launch_year(&self) -> u16 {
+        let further = &self.further_editions;
+        if further[0] > 0 {
+            return self.first_year;
+        }
+        let needed = |years: usize| match further[1..years].iter().any(|&count| count > 0)
+        {
+            false if years > 1 => LAUNCH_EDITIONS_AFTER_GAP,
+            _ => LAUNCH_EDITIONS,
+        };
+        let is_launch = |&years: &usize| further[years] >= needed(years);
+        let later = (1..=STRAY_YEARS).find(is_launch).unwrap_or(0);
+        self.first_year + later as u16
     }
 
     pub fn has(&self, flag: u8) -> bool {
@@ -1823,7 +1855,7 @@ fn book_from(id: u32, work: &Value, context: &Context) -> Option<Book> {
     let is_possible = |year: u16| work_year(&[year], birth) > 0;
     let possible = years.iter().copied().filter(|&year| is_possible(year)).min();
     let first_year = match is_possible(facts.first_year) {
-        true => launch_year(facts.first_year, &years),
+        true => facts.launch_year(),
         false => possible.unwrap_or(0),
     };
     let year = work_year(&[published, first_year], birth);
@@ -2021,19 +2053,32 @@ mod tests {
         std::fs::remove_dir_all(directory).unwrap();
     }
 
-    #[test]
-    fn a_stray_year_before_a_launch_with_many_editions_is_ignored() {
-        let launch = |stray: &[u16], year| [stray, &[year; LAUNCH_EDITIONS]].concat();
-        assert_eq!(launch_year(2019, &launch(&[2019], 2021)), 2021);
-        assert_eq!(launch_year(2019, &launch(&[2019, 2019], 2021)), 2019);
-        assert_eq!(launch_year(1813, &launch(&[1813], 1894)), 1813);
-        assert_eq!(launch_year(2014, &[2014, 2015, 2015]), 2014);
-        assert_eq!(launch_year(0, &[0]), 0);
+    fn published(years: &[(u16, usize)]) -> Facts {
+        let mut facts = Facts::default();
+        for year in years.iter().flat_map(|&(year, count)| vec![year; count]) {
+            facts.absorb(&Facts { first_year: year, ..Facts::default() });
+        }
+        facts
     }
 
     #[test]
-    fn translations_keep_the_year_of_an_original_in_another_language() {
-        assert_eq!(launch_year(1925, &[1937; LAUNCH_EDITIONS]), 1925);
+    fn a_stray_year_before_a_launch_with_many_editions_is_ignored() {
+        let launched = |years: &[(u16, usize)]| published(years).launch_year();
+        assert_eq!(launched(&[(2021, 6), (2019, 1), (2021, 2)]), 2021);
+        assert_eq!(launched(&[(2020, 10), (2019, 1)]), 2020);
+        assert_eq!(launched(&[(2020, 9), (2019, 1)]), 2019);
+        assert_eq!(launched(&[(2021, 9), (2019, 1), (2020, 1)]), 2019);
+        assert_eq!(launched(&[(2021, 12), (2019, 2)]), 2019);
+        assert_eq!(launched(&[(1813, 1), (1894, 12)]), 1813);
+        assert_eq!(launched(&[(0, 3), (2014, 1), (2016, 5)]), 2014);
+        assert_eq!(launched(&[]), 0);
+    }
+
+    #[test]
+    fn years_of_merged_works_add_up() {
+        let mut merged = published(&[(2021, 2), (2023, 1)]);
+        merged.absorb(&published(&[(2019, 1), (2021, 1), (2030, 1)]));
+        assert!(merged == published(&[(2019, 1), (2021, 3), (2023, 1), (2030, 1)]));
     }
 
     #[test]
