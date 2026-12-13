@@ -1,4 +1,5 @@
-use crate::{facts::Fact, shelf::Shelf};
+use crate::shelf::Shelf;
+use bookinfo::offline::facts::Fact;
 use serde::Serialize;
 use std::{collections::BTreeMap, fs, io, path::Path};
 
@@ -57,7 +58,7 @@ fn add_descriptions<'a>(shelf: &'a Shelf, requests: &mut Requests<'a>) {
         for &number in shelf.books.members(group) {
             let (edition, card) = shelf.card(number);
             let code = shelf.books.code(edition.language);
-            let details = shelf.books.outline(number);
+            let details = shelf.books.details(number);
             if !shelf.description(edition, &details).0.is_empty() {
                 continue;
             }

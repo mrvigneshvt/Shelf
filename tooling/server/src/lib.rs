@@ -1,20 +1,11 @@
 mod api;
-mod books;
 mod covers;
-mod facts;
-mod languages;
-mod mapping;
-mod names;
 mod pages;
 mod requests;
-mod search;
 mod shelf;
 mod sitemap;
-mod stores;
 #[cfg(test)]
 mod tests;
-mod translations;
-mod words;
 
 pub use requests::write_requests;
 pub use sitemap::write_sitemap;
@@ -28,9 +19,14 @@ use axum::{
     response::{Html, IntoResponse, Redirect, Response},
     routing::get,
 };
-use books::Books;
+use bookinfo::offline::{
+    Library,
+    books::Books,
+    facts::Facts,
+    library::newest_catalogue,
+    translations::{self, Translations},
+};
 use covers::Covers;
-use facts::Facts;
 use shelf::Shelf;
 use std::{
     fs,
@@ -41,7 +37,6 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use tokio::{task::spawn_blocking, time::sleep};
-use translations::Translations;
 
 const CHECK_INTERVAL: Duration = Duration::from_secs(60);
 const MAX_PAGE: usize = 50;
@@ -297,7 +292,7 @@ impl Loader {
         }
 
         let Some(books) =
-            books.map(Arc::new).or(loaded.as_ref().map(|old| old.books.clone()))
+            books.map(Arc::new).or(loaded.as_ref().map(|old| old.library.books.clone()))
         else {
             *self = Loader::default();
             return;
@@ -306,29 +301,17 @@ impl Loader {
         let translations = translations.map(Arc::new);
         let translations = translations.or(loaded.map(|old| old.translations.clone()));
         let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
-        site.shelf.store(Some(Arc::new(Shelf {
+        let library = Library {
             books,
             facts: facts.unwrap_or_default(),
             translations: translations.unwrap_or_default(),
-            version: now.as_nanos() as u64,
-        })));
+        };
+        let version = now.as_nanos() as u64;
+        site.shelf.store(Some(Arc::new(Shelf { library, version })));
         eprintln!("serving {}", self.catalogue.display());
     }
 }
 
 fn logged<T>(path: &path::Path, loaded: io::Result<T>) -> Option<T> {
     loaded.inspect_err(|error| eprintln!("cannot load {}: {error}", path.display())).ok()
-}
-
-/// The newest `catalogue-*` directory whose upload is complete.
-fn newest_catalogue(directory: &path::Path) -> Option<PathBuf> {
-    let entries = fs::read_dir(directory).ok()?.flatten();
-    let catalogues = entries.filter_map(|entry| {
-        let name = entry.file_name().into_string().ok()?;
-        let release = name.strip_prefix("catalogue-")?;
-        let release = release.split('-').map(|part| part.parse().ok());
-        let release = release.collect::<Option<Vec<u32>>>()?;
-        entry.path().join("books.json").exists().then(|| (release, entry.path()))
-    });
-    catalogues.max().map(|(_, path)| path)
 }

@@ -1,5 +1,6 @@
 use super::*;
-use crate::{covers, names::aliases};
+use crate::covers;
+use bookinfo::offline::names::aliases;
 
 const SERIES_WORKS: usize = 100;
 const COMPANIONS: [&str; 10] = [
@@ -89,7 +90,7 @@ fn author(shelf: &Shelf, number: u32, code: Option<&str>, page: usize) -> Respon
     let works = books.author_works(index);
     let Some(pager) = Pager::new(&base, page, works.len()) else { return moved(base) };
 
-    let mut shown = shelf.author_works(index, Some(language));
+    let mut shown = shelf.author_editions(index, Some(language));
     let series = author_series(shelf, &shown, language);
     shown.sort_by_key(|&number| {
         let edition = books.edition(number);

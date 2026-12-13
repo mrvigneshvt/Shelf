@@ -13,8 +13,7 @@ askama = { version = "0.16", default-features = false, features = ["derive", "st
 axum = { version = "0.8", default-features = false, features = [
     "http1", "json", "original-uri", "query", "tokio",
 ] }
-bytemuck = { version = "1", features = ["derive"] }
-flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
+bookinfo = { version = "1.1", features = ["offline"] }
 image = { version = "0.25", default-features = false, features = [
     "gif", "jpeg", "png", "webp",
 ] }
@@ -24,14 +23,10 @@ reqwest = { version = "0.13", default-features = false, features = [
     "hickory-dns", "http2", "json", "rustls",
 ] }
 rgb = "0.8"
-rustc-hash = "2"
-rustix = { version = "1", features = ["mm"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.11"
 tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "time"] }
-unicode-normalization = "0.1"
-zstd = { version = "0.14", default-features = false }
 
 [build-dependencies]
 memory-serve = "2"

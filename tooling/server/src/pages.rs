@@ -6,21 +6,18 @@ pub use author::author_or_photo;
 pub use book::book_or_cover;
 pub use lists::{isbn, language, random, search, series};
 
-use crate::{
-    Loaded, MAX_PAGE, Site,
-    books::Edition,
-    facts::{About, Fact},
-    languages::english_name,
-    moved,
-    names::record_page,
-    not_found,
-    shelf::Shelf,
-};
+use crate::{Loaded, MAX_PAGE, Site, moved, not_found, shelf::Shelf};
 use askama::Template;
 use axum::{
     Extension,
     extract::{Path, Query},
     response::{Html, IntoResponse, Redirect, Response},
+};
+use bookinfo::offline::{
+    books::Edition,
+    facts::{About, Fact},
+    languages::english_name,
+    names::record_page,
 };
 use serde::Deserialize;
 use serde_json::{Map, Value, json};

@@ -17,7 +17,7 @@ pub fn write_sitemap(catalogue: &Path, data: &Path) -> io::Result<()> {
     let pages = PAGES.iter().map(|page| entry("url", page, None));
     fs::write(directory.join("pages.xml"), document("urlset", pages))?;
     for language in 0..shelf.books.languages.len() as u8 {
-        let numbers = 0..shelf.books.editions.len() as u32;
+        let numbers = 0..shelf.books.editions().len() as u32;
         let is_own = |number: &u32| shelf.books.edition(*number).language == language;
         let editions: Vec<u32> = numbers.filter(is_own).collect();
         let code = shelf.books.code(language);

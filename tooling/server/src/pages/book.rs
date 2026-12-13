@@ -1,13 +1,12 @@
 use super::*;
-use crate::{
+use crate::{covers, shelf::now};
+use bookinfo::offline::{
     books::{Card, Details, Edition},
-    covers,
     facts::{TAG_FIELDS, WORK_FIELDS, slug},
+    library::Found,
     names::formats,
-    shelf::{Found, now},
     stores::{Offer, offers},
 };
-
 use std::collections::HashMap;
 
 const SHELF_BOOKS: usize = 12;
@@ -120,7 +119,7 @@ fn page(shelf: &Shelf, number: u32) -> Response {
     let link = shelf.link(edition);
 
     let mut excluded = vec![edition.group];
-    let series = shelf.series(edition).map(|series| {
+    let series = shelf.series_of(edition).map(|series| {
         let groups =
             series.volumes.iter().map(|(_, number)| books.edition(*number).group);
         excluded.extend(groups);
@@ -134,7 +133,7 @@ fn page(shelf: &Shelf, number: u32) -> Response {
         }
     });
     let more = authors.first().map(|&(author, name)| {
-        let works = shelf.author_works(author, Some(edition.language)).into_iter();
+        let works = shelf.author_editions(author, Some(edition.language)).into_iter();
         let works = works.filter(|&work| !excluded.contains(&books.edition(work).group));
         let works: Vec<u32> = works.take(SHELF_BOOKS).collect();
         let rows = works.iter().map(|&work| row(shelf, work)).collect();
@@ -142,7 +141,7 @@ fn page(shelf: &Shelf, number: u32) -> Response {
         let link = format!("/a/{}/{code}", shelf.author_number(author));
         Shown { link, name, total: works.len(), rows }
     });
-    let similar = shelf.similar(number, &excluded, SIMILAR_BOOKS);
+    let similar = shelf.similar_editions(number, &excluded, SIMILAR_BOOKS);
 
     let links = external_links(&details.identifiers, about);
     let free = links.iter().find(|link| link.label == "Project Gutenberg");
@@ -156,16 +155,16 @@ fn page(shelf: &Shelf, number: u32) -> Response {
     let tags = tags(shelf, number, &card, about);
     let others = others(shelf, number, &card, &details, &descriptions);
     let (others, titled) = others.into_iter().partition(|other| !other.text.is_empty());
-    let printings = details.printings.iter().map(|printing| PrintingRow {
+    let printings = details.printings().map(|printing| PrintingRow {
         year: printing.year,
-        publisher: &printing.publisher,
+        publisher: printing.publisher,
         formats: formats(printing.formats).collect::<Vec<_>>().join(", "),
-        language: match printing.language.as_str() {
+        language: match printing.language {
             "" => "",
             code => english_name(code),
         },
-        price: &printing.price,
-        isbn: &printing.isbn,
+        price: printing.price,
+        isbn: printing.isbn,
     });
 
     let lead = match free.is_empty() {

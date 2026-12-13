@@ -1,13 +1,10 @@
 use super::*;
-use crate::{
-    api::named_authors,
-    books::POPULAR,
-    languages::native_name,
-    random_number,
-    search::Query as Search,
-    shelf::{Found, isbn_key},
-};
+use crate::random_number;
 use axum::http::header::CACHE_CONTROL;
+use bookinfo::offline::{
+    books::POPULAR, isbn::isbn_key, languages::native_name, library::Found,
+    search::Query as Search,
+};
 use std::collections::HashSet;
 
 const RESULTS_PER_PAGE: usize = 20;
@@ -83,7 +80,7 @@ pub async fn search(
     let mut authors = Vec::new();
     if page == 0 {
         let searched = &found[..found.len().min(SEARCHED_FOR_AUTHORS)];
-        authors = named_authors(&shelf, searched, query);
+        authors = shelf.named_authors(searched, query);
         authors.truncate(FOUND_AUTHORS);
     }
     let authors = authors.into_iter().map(|(index, name)| {
@@ -199,7 +196,7 @@ pub async fn series(
     }
 
     let edition = shelf.books.edition(shelf.books.shown(group, Some(language)));
-    let Some(series) = shelf.series(edition) else { return not_found() };
+    let Some(series) = shelf.series_of(edition) else { return not_found() };
     let total = series.volumes.len();
     let page = parameters.p.min(MAX_PAGE);
     let Some(pager) = Pager::new(&base, page, total) else { return moved(base) };

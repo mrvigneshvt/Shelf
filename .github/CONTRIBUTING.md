@@ -471,7 +471,8 @@ Gutenberg matches ≈ 2,000 works.
 `books.bin` holds every catalogue in one file made for lookups: nothing has to be unpacked
 or built in memory, so a program can map it and answer a search in well under a
 millisecond. `builder web` writes it (`src/books.rs`), the server reads it
-(`tooling/server/src/books.rs`). It is open data like the rest of a release:
+through `packages/rust/src/offline/books.rs` of
+[bookinfo](https://github.com/tn3w/bookinfo). It is open data like the rest of a release:
 
 ```sh
 base=https://dl.shlf.bid/catalogue-2026-12-12
@@ -594,7 +595,8 @@ def search(word):
 print(search("dune"))
 ```
 
-A change of the layout raises `VERSION` in both `books.rs` and needs a new test fixture:
+A change of the layout raises `VERSION` in `src/books.rs` and `FORMAT` in bookinfo, which has to be
+released and updated in `tooling/server/` first, and needs a new test fixture here and there:
 `UPDATE_FIXTURE=1 cargo test fixture` in `tooling/builder/`. Readers refuse other versions.
 
 ## Build

@@ -1,13 +1,13 @@
-use crate::{
-    Loaded, Site,
-    books::Books,
-    not_found,
-    shelf::{is_open_library, isbn10, isbn13},
-};
+use crate::{Loaded, Site, not_found};
 use axum::{
     body::Bytes,
     http::{StatusCode, header},
     response::{IntoResponse, Response},
+};
+use bookinfo::offline::{
+    books::Books,
+    isbn::{isbn10, isbn13},
+    library::is_open_library,
 };
 use image::{DynamicImage, GrayImage, imageops::FilterType};
 use ravif::{BitDepth, Encoder, Img};
@@ -501,7 +501,7 @@ fn is_recent(file: &Path, lifetime: Duration) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::shelf::isbn_key;
+    use bookinfo::offline::isbn::isbn_key;
     use image::{ImageFormat, Rgb, RgbImage};
     use std::io::Cursor;
 

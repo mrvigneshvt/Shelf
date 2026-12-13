@@ -9,11 +9,8 @@ database is mapped into memory and nothing is unpacked or searched through.
 | `static/` | Pages that are the same for everyone, `openapi.json`, `robots.txt`. `index.html` is served at `/`, `name.html` at `/name`, `404.html` for missing pages |
 | `static/s/` | Styles, scripts, fonts and images, named after their content. Run `./hash-assets.sh` after changing one. `swagger_*` is [Swagger UI](https://github.com/swagger-api/swagger-ui) 5.17.14 (Apache-2.0), unchanged |
 | `templates/`, `src/pages.rs`, `src/pages/` | Book, author, series, language and search pages (askama) |
-| `src/api.rs`, `src/api/` | JSON API; the tests check every answer against `openapi.json` |
-| `src/books.rs`, `src/mapping.rs` | Reads the website database, format: ["Website database"](../../.github/CONTRIBUTING.md#website-database) |
-| `src/search.rs`, `src/words.rs` | Search |
-| `src/shelf.rs` | What pages and API share: books across languages, series, similar books |
-| `src/facts.rs`, `src/translations.rs` | Research and translations made since the catalogue was built |
+| `src/api.rs` | JSON API: checks the parameters, [`bookinfo`](https://github.com/tn3w/bookinfo) answers. The tests check every answer against `openapi.json` |
+| `src/shelf.rs` | The books, facts and translations `bookinfo` reads, and their addresses on the site |
 | `src/covers.rs` | Fetches, trims, encodes and keeps covers |
 | `src/sitemap.rs`, `src/requests.rs` | Run after a build: sitemaps, and texts to translate |
 | `src/lib.rs` | `router()`: the dynamic routes, one address per page, caching, loading |
