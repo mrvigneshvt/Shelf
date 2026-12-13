@@ -4,7 +4,7 @@ use crate::parallel::{self, threads};
 use crate::reader::{Book, Catalogue, DIGAR, LibraryCover, Popularity, Ranks};
 use crate::search::{main_title, tokenize};
 use crate::segment::{meta_section, put_text, put_varint};
-use crate::sidecar::Extras;
+use crate::sidecar::{Extras, Person};
 use crate::web::{Site, bio_language, tag_weights};
 use bytemuck::{Pod, Zeroable, cast_slice};
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -22,6 +22,9 @@ const WIDE_PREFIX: usize = 32;
 const PREFIX_MATCHES: usize = 256;
 const TYPO_PREFIX: usize = 7;
 const COMMON_TERM: usize = 4;
+/// Left out where a title starts with them, as the reader does with those of a query.
+const ARTICLES: [&str; 12] =
+    ["the", "a", "an", "der", "die", "das", "le", "la", "les", "el", "los", "las"];
 const DICTIONARY_BYTES: usize = 112 << 10;
 const DICTIONARY_SAMPLES: usize = 20_000;
 const COMPRESSION: i32 = 12;
@@ -501,6 +504,34 @@ fn shortened(term: &str, removed: usize) -> BTreeSet<String> {
     found
 }
 
+/// The words a title is looked up by: all but a leading article.
+fn title_words(title: &str) -> Vec<String> {
+    let mut words = tokenize(title);
+    if words.len() > 1 && ARTICLES.contains(&words[0].as_str()) {
+        words.remove(0);
+    }
+    words
+}
+
+/// `[hash of the words, edition]` of every whole and main title, most popular first.
+fn title_hashes(editions: &[Edition]) -> Vec<[u32; 2]> {
+    let numbers: Vec<u32> = (0..editions.len() as u32).collect();
+    let chunks = in_parallel(&numbers, |chunk| {
+        let hashes = chunk.iter().flat_map(|&number| {
+            let book = &editions[number as usize].book;
+            let titles = [book.title.as_str(), book.alternate.as_str()];
+            let titles = titles.into_iter().flat_map(|title| [title, main_title(title)]);
+            let words = titles.map(title_words).filter(|words| !words.is_empty());
+            words.map(move |words| [hash(&words.join(" ")), number])
+        });
+        hashes.collect::<Vec<_>>()
+    });
+    let mut hashes = chunks.concat();
+    hashes.sort_unstable();
+    hashes.dedup();
+    hashes
+}
+
 /// `[hash of the words, credit]` of every name, to find authors by name.
 fn credit_hashes(names: &[&str]) -> Vec<[u32; 2]> {
     let chunks = in_parallel(names, |chunk| {
@@ -711,7 +742,16 @@ impl<'a> Authors<'a> {
         found.filter_map(|(id, own)| Some([id, index_of(&self.numbers, own)?])).collect()
     }
 
-    fn sections(&self, books: &Books, bios: &Bios) -> Sections {
+    /// The other names of each credit's author.
+    fn other_names(&self, people: &People) -> Vec<String> {
+        let names = self.credits.iter().map(|&(author, _)| {
+            let person = people.get(&self.numbers[author as usize]);
+            person.map_or_else(String::new, |person| person.names.join(" "))
+        });
+        names.collect()
+    }
+
+    fn sections(&self, books: &Books, people: &People, bios: &Bios) -> Sections {
         let mut born: FxHashMap<u32, u32> = FxHashMap::default();
         for catalogue in &books.site.catalogues {
             for segment in &catalogue.segments {
@@ -723,7 +763,6 @@ impl<'a> Authors<'a> {
                 }
             }
         }
-        let people = books.site.people();
         let mut listed: Vec<Vec<u32>> = Vec::with_capacity(self.works.len());
         let mut rows: Vec<AuthorRow> = Vec::with_capacity(self.works.len());
         let mut records = Vec::with_capacity(self.works.len());
@@ -788,6 +827,7 @@ fn put_texts(buffer: &mut Vec<u8>, texts: &[String]) {
     texts.iter().for_each(|text| put_text(buffer, text));
 }
 
+type People = BTreeMap<u32, Person>;
 type Bios = FxHashMap<u32, Vec<(String, String)>>;
 
 /// Translations per number as `(language, text)`.
@@ -806,6 +846,7 @@ pub fn sections(site: &Site, translated: &Path) -> Sections {
     let books = Books::new(site);
     let authors = Authors::new(&books);
     let editions = &books.editions;
+    let people = site.people();
 
     let titles = editions.iter().flat_map(|Edition { book, .. }| {
         [book.title.as_str(), book.subtitle.as_str(), book.alternate.as_str()]
@@ -813,11 +854,16 @@ pub fn sections(site: &Site, translated: &Path) -> Sections {
     let credited: Vec<&str> = authors.credits.iter().map(|(_, name)| *name).collect();
     let series: Vec<&str> =
         books.series.iter().map(|series| series.name.as_str()).collect();
-    let texts: Vec<&str> =
-        titles.chain(credited.iter().copied()).chain(series.iter().copied()).collect();
+    let other_names = authors.other_names(&people);
+    let texts: Vec<&str> = titles
+        .chain(credited.iter().copied())
+        .chain(other_names.iter().map(String::as_str))
+        .chain(series.iter().copied())
+        .collect();
     let vocabulary = Vocabulary::new(&texts);
     let (titles, names) = vocabulary.texts.split_at(3 * editions.len());
-    let (credit_tokens, series_tokens) = names.split_at(credited.len());
+    let (credit_tokens, names) = names.split_at(credited.len());
+    let (other_tokens, series_tokens) = names.split_at(credited.len());
 
     let mut postings: Vec<Vec<u32>> = vec![Vec::new(); vocabulary.terms.len()];
     let mut cards = Vec::new();
@@ -833,7 +879,9 @@ pub fn sections(site: &Site, translated: &Path) -> Sections {
             .iter()
             .map(|author| authors.credit_of[&(author.number, author.name.as_str())])
             .collect();
-        let named = credits.iter().map(|&credit| &credit_tokens[credit as usize]);
+        let named = credits.iter().map(|&credit| credit as usize);
+        let named =
+            named.flat_map(|credit| [&credit_tokens[credit], &other_tokens[credit]]);
         let numbered =
             series.checked_sub(1).map(|series| &series_tokens[series as usize]);
         for tokens in [title, alternate].into_iter().chain(named).chain(numbered) {
@@ -860,6 +908,7 @@ pub fn sections(site: &Site, translated: &Path) -> Sections {
     let (member_starts, members) = joined(books.members.iter().cloned());
     let (isbns, owned) = books.isbns();
     let (credit_starts, credit_rows) = named(&credited, credit_tokens);
+    let (name_starts, names) = joined(other_tokens.iter().map(|name| name.all.clone()));
     let (series_starts, series_rows) = named(&series, series_tokens);
     let (volume_starts, volumes) = joined(books.series.iter().map(|series| {
         series.volumes.iter().map(|(&at, &group)| [at, group]).collect::<Vec<_>>()
@@ -884,6 +933,9 @@ pub fn sections(site: &Site, translated: &Path) -> Sections {
         section("isbns", &isbns),
         section("credit_authors", &credit_authors),
         section("credit_hashes", &credit_hashes(&credited)),
+        section("credit_name_starts", &name_starts),
+        section("credit_names", &names),
+        section("title_hashes", &title_hashes(editions)),
         section("credit_starts", &credit_starts),
         ("credits".to_string(), credit_rows),
         section("series_starts", &series_starts),
@@ -893,7 +945,11 @@ pub fn sections(site: &Site, translated: &Path) -> Sections {
     ];
     sections.extend(books.languages());
     sections.extend(vocabulary.sections(&postings));
-    sections.extend(authors.sections(&books, &by_number(site.bios_in(translated))));
+    sections.extend(authors.sections(
+        &books,
+        &people,
+        &by_number(site.bios_in(translated)),
+    ));
     let titles = by_number(site.translated_titles(translated));
     sections.extend(compressed("details", &books.details(&owned, &titles)));
     sections
