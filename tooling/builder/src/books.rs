@@ -22,6 +22,9 @@ const WIDE_PREFIX: usize = 32;
 const PREFIX_MATCHES: usize = 256;
 const TYPO_PREFIX: usize = 7;
 const COMMON_TERM: usize = 4;
+const FOREIGN_TITLES: usize = 20;
+/// Ends each title in `foreign_titles`.
+const TITLE_END: u32 = u32::MAX - 1;
 /// Left out where a title starts with them, as the reader does with those of a query.
 const ARTICLES: [&str; 12] =
     ["the", "a", "an", "der", "die", "das", "le", "la", "les", "el", "los", "las"];
@@ -514,7 +517,10 @@ fn title_words(title: &str) -> Vec<String> {
 }
 
 /// `[hash of the words, edition]` of every whole and main title, most popular first.
-fn title_hashes(editions: &[Edition]) -> Vec<[u32; 2]> {
+fn title_hashes(
+    editions: &[Edition],
+    foreign: impl Iterator<Item = (u32, String)>,
+) -> Vec<[u32; 2]> {
     let numbers: Vec<u32> = (0..editions.len() as u32).collect();
     let chunks = in_parallel(&numbers, |chunk| {
         let hashes = chunk.iter().flat_map(|&number| {
@@ -527,6 +533,9 @@ fn title_hashes(editions: &[Edition]) -> Vec<[u32; 2]> {
         hashes.collect::<Vec<_>>()
     });
     let mut hashes = chunks.concat();
+    hashes.extend(
+        foreign.map(|(number, title)| [hash(&title_words(&title).join(" ")), number]),
+    );
     hashes.sort_unstable();
     hashes.dedup();
     hashes
@@ -614,6 +623,43 @@ fn compressed(name: &str, records: &[Vec<u8>]) -> Sections {
 }
 
 impl Books<'_> {
+    /// The most popular edition of a book.
+    fn first_member(&self, group: usize) -> u32 {
+        *self.members[group].iter().min().expect("edition of a book")
+    }
+
+    /// Per book its titles in languages that hold no edition of it: those of Wikidata, the
+    /// original one and machine translations, by unified number in `machine`.
+    fn foreign_titles(&self, machine: &Bios) -> Vec<Vec<String>> {
+        let mut found: Vec<Vec<String>> = vec![Vec::new(); self.groups.len()];
+        for catalogue in &self.site.catalogues {
+            let extras = self.site.extras.as_ref();
+            let extras = extras.and_then(|extras| extras.extras(&catalogue.language));
+            for extras in extras.unwrap_or_default() {
+                let Some(group) = self.group_of_work(extras.work) else {
+                    continue;
+                };
+                let titles = extras.titles.into_iter().map(|(_, title)| title);
+                found[group as usize].extend(titles.chain([extras.original_title]));
+            }
+        }
+        for (id, titles) in self.groups.iter().zip(&mut found) {
+            let machine = machine.get(id).into_iter().flatten();
+            titles.extend(machine.map(|(_, title)| title.clone()));
+        }
+        for (group, titles) in found.iter_mut().enumerate() {
+            let editions = self.members[group].iter();
+            let books = editions.map(|&number| &self.editions[number as usize].book);
+            let own = books.flat_map(|book| [&book.title, &book.alternate]);
+            let own = own.flat_map(|title| [title.as_str(), main_title(title)]);
+            let mut known: FxHashSet<Vec<String>> = own.map(title_words).collect();
+            known.insert(Vec::new());
+            titles.retain(|title| known.insert(title_words(title)));
+            titles.truncate(FOREIGN_TITLES);
+        }
+        found
+    }
+
     fn details(
         &self,
         isbns: &OwnIsbns,
@@ -873,15 +919,29 @@ pub fn sections(site: &Site, translated: &Path) -> Sections {
     let series: Vec<&str> =
         books.series.iter().map(|series| series.name.as_str()).collect();
     let other_names = authors.other_names(&people);
+    let machine = by_number(site.translated_titles(translated));
+    let foreign = books.foreign_titles(&machine);
     let texts: Vec<&str> = titles
         .chain(credited.iter().copied())
         .chain(other_names.iter().map(String::as_str))
         .chain(series.iter().copied())
+        .chain(foreign.iter().flatten().map(String::as_str))
         .collect();
     let vocabulary = Vocabulary::new(&texts);
     let (titles, names) = vocabulary.texts.split_at(3 * editions.len());
     let (credit_tokens, names) = names.split_at(credited.len());
-    let (other_tokens, series_tokens) = names.split_at(credited.len());
+    let (other_tokens, names) = names.split_at(credited.len());
+    let (series_tokens, mut foreign_tokens) = names.split_at(series.len());
+    let foreign_terms: Vec<Vec<u32>> = foreign
+        .iter()
+        .map(|titles| {
+            let (own, rest) = foreign_tokens.split_at(titles.len());
+            foreign_tokens = rest;
+            own.iter()
+                .flat_map(|title| title.all.iter().copied().chain([TITLE_END]))
+                .collect()
+        })
+        .collect();
 
     let mut postings: Vec<Vec<u32>> = vec![Vec::new(); vocabulary.terms.len()];
     let mut cards = Vec::new();
@@ -910,6 +970,15 @@ pub fn sections(site: &Site, translated: &Path) -> Sections {
                 }
             }
         }
+        let group = books.group_of[number] as usize;
+        let is_first = books.first_member(group) == number as u32;
+        let terms = foreign_terms[group].iter().filter(|_| is_first);
+        for &token in terms.filter(|&&token| token != TITLE_END) {
+            let list = &mut postings[token as usize];
+            if list.last() != Some(&(number as u32)) {
+                list.push(number as u32);
+            }
+        }
         let card = u32::try_from(cards.len()).expect("cards fit 32 bit offsets");
         put_title(&mut cards, title);
         put_title(&mut cards, alternate);
@@ -926,6 +995,11 @@ pub fn sections(site: &Site, translated: &Path) -> Sections {
     let (member_starts, members) = joined(books.members.iter().cloned());
     let (isbns, owned) = books.isbns();
     let (credit_starts, credit_rows) = named(&credited, credit_tokens);
+    let foreign = foreign.into_iter().enumerate().flat_map(|(group, titles)| {
+        let number = books.first_member(group);
+        titles.into_iter().map(move |title| (number, title))
+    });
+    let (foreign_starts, foreign_terms) = joined(foreign_terms.into_iter());
     let (name_starts, names) = joined(other_tokens.iter().map(|name| name.all.clone()));
     let (series_starts, series_rows) = named(&series, series_tokens);
     let (volume_starts, volumes) = joined(books.series.iter().map(|series| {
@@ -953,7 +1027,9 @@ pub fn sections(site: &Site, translated: &Path) -> Sections {
         section("credit_hashes", &credit_hashes(&credited)),
         section("credit_name_starts", &name_starts),
         section("credit_names", &names),
-        section("title_hashes", &title_hashes(editions)),
+        section("foreign_title_starts", &foreign_starts),
+        section("foreign_titles", &foreign_terms),
+        section("title_hashes", &title_hashes(editions, foreign)),
         section("credit_starts", &credit_starts),
         ("credits".to_string(), credit_rows),
         section("series_starts", &series_starts),
@@ -968,8 +1044,7 @@ pub fn sections(site: &Site, translated: &Path) -> Sections {
         &people,
         &by_number(site.bios_in(translated)),
     ));
-    let titles = by_number(site.translated_titles(translated));
-    sections.extend(compressed("details", &books.details(&owned, &titles)));
+    sections.extend(compressed("details", &books.details(&owned, &machine)));
     sections
 }
 

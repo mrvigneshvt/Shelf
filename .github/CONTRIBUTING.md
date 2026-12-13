@@ -519,6 +519,7 @@ their own. `ids` and `author_ids` lead from public ids to them.
 | `credit_authors`, `credit_starts`/`credits` | u32 author; name terms (numbers), name |
 | `credit_hashes` | sorted u32 FNV-1a of the name's words joined by spaces, u32 credit |
 | `credit_name_starts`/`credit_names` | per credit the terms (numbers) of its author's other names, which are in `postings` too |
+| `foreign_title_starts`/`foreign_titles` | per group the terms (numbers) of its titles in languages that hold no edition, u32 max − 1 after each title. They are in `postings` and `title_hashes` of the group's most popular edition |
 | `title_hashes` | sorted u32 FNV-1a of the words of a whole or main title without its leading article, u32 edition |
 | `authors` | 32 bytes, one row more than authors: u32 number, credit, year born, year died, first item in `author_works`, 0, u64 bit set of languages |
 | `author_works`, `author_ids` | groups, most read first; sorted u32 number or alias, u32 author |
