@@ -111,7 +111,7 @@ fn put_numbers(buffer: &mut Vec<u8>, numbers: &[u32]) {
 }
 
 impl Links {
-    fn encode(&self) -> Vec<u8> {
+    pub fn encode(&self) -> Vec<u8> {
         let mut buffer = Vec::new();
         put_varint(&mut buffer, self.wikidata);
         put_numbers(&mut buffer, &self.open_library);
@@ -150,7 +150,7 @@ impl Links {
 }
 
 impl Extras {
-    pub(crate) fn encode(&self) -> Vec<u8> {
+    pub fn encode(&self) -> Vec<u8> {
         let mut buffer = Vec::new();
         put_pairs(&mut buffer, &self.descriptions);
         put_texts(&mut buffer, &self.identifiers);
@@ -213,7 +213,7 @@ impl Edition {
 }
 
 impl Person {
-    fn encode(&self) -> Vec<u8> {
+    pub fn encode(&self) -> Vec<u8> {
         let mut buffer = Vec::new();
         put_varint(&mut buffer, u32::from(self.died));
         put_text(&mut buffer, &self.bio);
@@ -312,7 +312,7 @@ fn section(mut records: Vec<(u32, Vec<u8>)>) -> Vec<u8> {
     indexed_blocks(&firsts, &blocks)
 }
 
-fn file(
+pub fn file(
     magic: &[u8; 4],
     month: &str,
     language: &str,

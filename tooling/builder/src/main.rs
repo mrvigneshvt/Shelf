@@ -245,6 +245,11 @@ fn largest_pack<'a>(job: &Job<'a>, selection: &'a Selection) -> usize {
     build_packs(job, &changed, &tombstones).iter().map(Vec::len).max().unwrap_or_default()
 }
 
+/// New works never go into the core of an update, so leaving them out cannot shrink it.
+fn fits_core(size: usize, is_update: bool) -> bool {
+    is_update || size <= CORE_BYTES
+}
+
 fn fit(job: &Job, entries: &[Entry]) -> (usize, usize, Merged) {
     let published = job;
     let unbudgeted = Isbns::default();
@@ -267,7 +272,8 @@ fn fit(job: &Job, entries: &[Entry]) -> (usize, usize, Merged) {
         let largest = largest_pack(published, &selection);
         let budget = pack_budget(total, largest);
         let core_works = placed.iter().filter(|placed| placed.pack == CORE).count();
-        let fits = total <= budget && sizes[CORE as usize] <= CORE_BYTES;
+        let is_core_small = fits_core(sizes[CORE as usize], job.previous.is_some());
+        let fits = total <= budget && is_core_small;
         eprintln!(
             "{} round {round}: {} works, core {core_works} works {} bytes, \
              total {total} bytes",
@@ -766,21 +772,25 @@ fn people_of(job: &Job, placed: &[Placed]) -> Vec<Person> {
     people
 }
 
-fn write_sidecars(job: &Job, placed: &[Placed]) {
+fn write_sidecar(job: &Job, kind: &str, magic: &[u8; 4], records: Vec<(u32, Vec<u8>)>) {
     let language = LANGUAGES[job.language];
-    let links: Vec<Links> = parallel::map(placed, |placed| links_of(job, placed));
-    let extras: Vec<Extras> = parallel::map(placed, |placed| extras_of(job, placed));
-    let files = [
-        ("links", sidecar::links_file(job.month, language, &links)),
-        ("extras", sidecar::extras_file(job.month, language, &extras)),
-        ("people", sidecar::people_file(job.month, language, &people_of(job, placed))),
-    ];
-    for (kind, bytes) in files {
-        let file = format!("{kind}-{language}.bin");
-        std::fs::write(job.output.join(&file), &bytes)
-            .unwrap_or_else(|error| panic!("write {file}: {error}"));
-        eprintln!("{file}: {} works, {} bytes", placed.len(), bytes.len());
-    }
+    let (file, count) = (format!("{kind}-{language}.bin"), records.len());
+    let bytes = sidecar::file(magic, job.month, language, records);
+    std::fs::write(job.output.join(&file), &bytes)
+        .unwrap_or_else(|error| panic!("write {file}: {error}"));
+    eprintln!("{file}: {count} records, {} bytes", bytes.len());
+}
+
+/// Records are encoded as soon as they are made: all of a large catalogue do not fit in
+/// memory otherwise.
+fn write_sidecars(job: &Job, placed: &[Placed]) {
+    let links = |placed: &Placed| (placed.work.id, links_of(job, placed).encode());
+    write_sidecar(job, "links", sidecar::LINKS, parallel::map(placed, links));
+    let extras = |placed: &Placed| (placed.work.id, extras_of(job, placed).encode());
+    write_sidecar(job, "extras", sidecar::EXTRAS, parallel::map(placed, extras));
+    let people = people_of(job, placed);
+    let people = people.iter().map(|person| (person.number, person.encode()));
+    write_sidecar(job, "people", sidecar::PEOPLE, people.collect());
 }
 
 fn sticky_works(ids: impl Iterator<Item = u32>) -> Vec<bool> {
@@ -1111,6 +1121,12 @@ mod tests {
         let packs: Vec<u8> = selection.chosen.iter().map(|chosen| chosen.pack).collect();
         assert_eq!(packs[0], 1);
         assert_eq!(packs[2..], [1, 1], "displaced works return to their pack");
+    }
+
+    #[test]
+    fn a_grown_core_does_not_keep_new_works_out_of_updates() {
+        assert!(fits_core(CORE_BYTES, false) && !fits_core(CORE_BYTES + 1, false));
+        assert!(fits_core(CORE_BYTES + 1, true));
     }
 
     #[test]
