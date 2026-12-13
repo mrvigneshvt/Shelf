@@ -2,11 +2,13 @@ use crate::shelf::Shelf;
 use std::{collections::HashSet, fmt::Write, fs, io, path::Path};
 
 const BOOKS_PER_FILE: usize = 15_000;
+/// The least known books beyond these have little on their pages.
+const BOOKS_PER_LANGUAGE: usize = 900_000;
 const SITE: &str = "https://shlf.bid";
 const PAGES: [&str; 4] = ["/", "/api", "/docs", "/lost-books"];
 
-/// Writes `sitemap.xml` and `sitemap/` for a catalogue: every book, most read first, with
-/// its author, its series and its cover.
+/// Writes `sitemap.xml` and `sitemap/` for a catalogue: the best known books of
+/// every language, most read first, each with its author, its series and its cover.
 pub fn write_sitemap(catalogue: &Path, data: &Path) -> io::Result<()> {
     let shelf = Shelf::open(catalogue, data)?;
     let directory = data.join("sitemap.new");
@@ -19,7 +21,8 @@ pub fn write_sitemap(catalogue: &Path, data: &Path) -> io::Result<()> {
     for language in 0..shelf.books.languages.len() as u8 {
         let numbers = 0..shelf.books.editions().len() as u32;
         let is_own = |number: &u32| shelf.books.edition(*number).language == language;
-        let editions: Vec<u32> = numbers.filter(is_own).collect();
+        let editions: Vec<u32> =
+            numbers.filter(is_own).take(BOOKS_PER_LANGUAGE).collect();
         let code = shelf.books.code(language);
         for (index, editions) in editions.chunks(BOOKS_PER_FILE).enumerate() {
             let name = format!("{code}-{index}.xml");
