@@ -367,7 +367,7 @@ private val MAX_LINE_WIDTH = 640.dp
 internal fun sideMargin(width: Dp, margin: Dp) =
     maxOf(margin, (width - MAX_LINE_WIDTH) / 2)
 
-private const val MIN_BRIGHTNESS = 0.01f
+private const val MIN_BRIGHTNESS = 0.05f
 private const val MAX_LEVEL = 255
 
 internal fun swipedBrightness(current: Float, dragged: Float, height: Int) =
@@ -1866,8 +1866,13 @@ private fun Pages(
                             viewModel.listenOpen = open
                             if (open) chrome = false
                         },
+                        // Dock drags scroll the sheet or do nothing, never change brightness.
                         onSettings = { state.navigator.settings(SettingsPage.Listening) },
-                        modifier = Modifier.dockFrame(),
+                        modifier = Modifier
+                            .pointerInput(Unit) {
+                                detectVerticalDragGestures { change, _ -> change.consume() }
+                            }
+                            .dockFrame(),
                     )
                 }
             }

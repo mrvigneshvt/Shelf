@@ -196,7 +196,7 @@ class ReaderTest {
     @Test
     fun keepsBrightnessInRange() {
         assertEquals(1f, swipedBrightness(0.9f, dragged = -500f, height = 1000))
-        assertTrue(swipedBrightness(0.1f, dragged = 500f, height = 1000) > 0f)
+        assertEquals(0.05f, swipedBrightness(0.1f, dragged = 500f, height = 1000), 0.001f)
     }
 
     @Test
