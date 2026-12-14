@@ -1,7 +1,7 @@
 # Shelf server
 
 The whole of `shlf.bid`, behind Cloudflare: the home page, book, author and series pages, the
-JSON API and AVIF covers. Every page and answer takes well under a millisecond: the website
+JSON API and AVIF covers. Nearly every page and answer takes about a millisecond: the website
 database is mapped into memory and nothing is unpacked or searched through.
 
 | Part | Holds |
@@ -9,7 +9,9 @@ database is mapped into memory and nothing is unpacked or searched through.
 | `static/` | Pages that are the same for everyone, `openapi.json`, `robots.txt`. `index.html` is served at `/`, `name.html` at `/name`, `404.html` for missing pages |
 | `static/s/` | Styles, scripts, fonts and images, named after their content. Run `./hash-assets.sh` after changing one. `swagger_*` is [Swagger UI](https://github.com/swagger-api/swagger-ui) 5.17.14 (Apache-2.0), unchanged |
 | `templates/`, `src/pages.rs`, `src/pages/` | Book, author, series, language and search pages (askama) |
-| `src/api.rs` | JSON API: checks the parameters, [`bookinfo`](https://github.com/tn3w/bookinfo) answers. The tests check every answer against `openapi.json` |
+| `src/api.rs` | JSON API: checks the parameters. The tests check every answer against `openapi.json` |
+| `src/answers.rs` | Answers of the API: those of [`bookinfo`](https://github.com/tn3w/bookinfo) with edits, researched years and merges |
+| `src/lists.rs` | Search, filters and lists with edits, for the pages and the API |
 | `src/shelf.rs` | The books, facts and translations `bookinfo` reads, and their addresses on the site |
 | `src/edits.rs`, `src/edits/` | Facts added in the editor: `rules.rs` has the fields, `page.rs` reads sources, `guard.rs` keeps bots away, `log.rs` stores, queues and undoes |
 | `src/covers.rs` | Fetches, trims, encodes and keeps covers |

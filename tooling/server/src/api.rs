@@ -199,16 +199,28 @@ fn results(results: impl Serialize) -> Answer {
     body(json!({ "results": results }))
 }
 
-/// Where a book is now if it has another id than the given one.
+/// Leads to the id that stands for the given one now, if that is another.
 fn other_address(
-    shelf: &Shelf,
     kind: &str,
     id: u32,
+    current: Option<u32>,
+    rest: &str,
     query: Option<String>,
 ) -> Option<Response> {
-    let Found::Moved(to) = shelf.find(id) else { return None };
+    let to = current.filter(|&current| current != id)?;
     let query = query.map(|query| format!("?{query}")).unwrap_or_default();
-    Some(moved(format!("/api/v1/{kind}/{to}{query}")))
+    Some(moved(format!("/api/v1/{kind}/{to}{rest}{query}")))
+}
+
+fn current_work(shelf: &Shelf, id: u32) -> Option<u32> {
+    shelf.place(id, None).map(|place| shelf.place_id(place))
+}
+
+/// The author an edit says this one is. Other numbers of an author answer themselves.
+fn current_author(shelf: &Shelf, id: u32) -> Option<u32> {
+    let index = shelf.books.author_of_number(id)?;
+    let current = shelf.merged_author(index);
+    (current != index).then(|| shelf.author_number(current))
 }
 
 type Given = Query<Parameters>;
@@ -238,9 +250,9 @@ async fn work(
     Query(given): Given,
 ) -> Answer {
     let id = number("work id", &id)?;
-    match other_address(&shelf, "works", id, query) {
+    match other_address("works", id, current_work(&shelf, id), "", query) {
         Some(moved) => Ok(moved),
-        None => body(shelf.edited_work(shelf.work(id, given.options(MAX_LIMIT)?)?)),
+        None => body(shelf.work(id, given.options(MAX_LIMIT)?)?),
     }
 }
 
@@ -251,7 +263,7 @@ async fn similar(
     Query(given): Given,
 ) -> Answer {
     let id = number("work id", &id)?;
-    match other_address(&shelf, "similar", id, query) {
+    match other_address("similar", id, current_work(&shelf, id), "", query) {
         Some(moved) => Ok(moved),
         None => results(shelf.similar(id, given.options(MAX_SIMILAR)?)?),
     }
@@ -277,18 +289,27 @@ async fn search_authors(Loaded(shelf): Loaded, Query(given): Given) -> Answer {
 async fn author(
     Loaded(shelf): Loaded,
     Path(id): Path<String>,
+    RawQuery(query): RawQuery,
     Query(given): Given,
 ) -> Answer {
-    let author = shelf.author(number("author id", &id)?, given.options(MAX_LIMIT)?)?;
-    body(shelf.edited_author(author))
+    let id = number("author id", &id)?;
+    match other_address("authors", id, current_author(&shelf, id), "", query) {
+        Some(moved) => Ok(moved),
+        None => body(shelf.author(id, given.options(MAX_LIMIT)?)?),
+    }
 }
 
 async fn author_works(
     Loaded(shelf): Loaded,
     Path(id): Path<String>,
+    RawQuery(query): RawQuery,
     Query(given): Given,
 ) -> Answer {
-    body(shelf.author_works(number("author id", &id)?, given.paged()?)?)
+    let id = number("author id", &id)?;
+    match other_address("authors", id, current_author(&shelf, id), "/works", query) {
+        Some(moved) => Ok(moved),
+        None => body(shelf.author_works(id, given.paged()?)?),
+    }
 }
 
 async fn search_series(Loaded(shelf): Loaded, Query(given): Given) -> Answer {
@@ -302,7 +323,11 @@ async fn series(
     Query(given): Given,
 ) -> Answer {
     let id = number("series id", &id)?;
-    match other_address(&shelf, "series", id, query) {
+    let current = match shelf.find(id) {
+        Found::Moved(to) => Some(to),
+        _ => None,
+    };
+    match other_address("series", id, current, "", query) {
         Some(moved) => Ok(moved),
         None => body(shelf.series(id, given.options(MAX_LIMIT)?)?),
     }

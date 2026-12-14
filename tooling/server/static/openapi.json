@@ -3,7 +3,7 @@
   "info": {
     "title": "Shelf Book API",
     "version": "1",
-    "description": "Free JSON book API behind shlf.bid: millions of works in 30+ languages, authors, series, ISBNs, tags, covers, similar books and recommendations.\n\n**No API key, no sign-up.** Requests need no `Authorization` header; one that is sent is ignored.\n\n## Official clients\n\n| Language | Install | Package |\n| --- | --- | --- |\n| Python | `pip install bookinfo` | [PyPI](https://pypi.org/project/bookinfo/) |\n| JavaScript, TypeScript | `npm install bookinfo-client` | [npm](https://www.npmjs.com/package/bookinfo-client) |\n| Go | `go get github.com/tn3w/bookinfo/packages/go` | [pkg.go.dev](https://pkg.go.dev/github.com/tn3w/bookinfo/packages/go) |\n| Rust | `cargo add bookinfo` | [crates.io](https://crates.io/crates/bookinfo) |\n| Ruby | `gem install bookinfo` | [RubyGems](https://rubygems.org/gems/bookinfo) |\n\n```python\nimport bookinfo\n\nbook = bookinfo.isbn(\"978-0-7475-3269-9\")\nprint(book.title, book.year)\n\nfor book in bookinfo.search(\"dune\", year_to=1970):\n    print(book.title, bookinfo.cover_url(book, width=640))\n```\n\nThey have one call per operation below, typed results and automatic retries. Examples for every language: [shlf.bid/api](https://shlf.bid/api#clients), source: [tn3w/bookinfo](https://github.com/tn3w/bookinfo).\n\n**Wrote a client for another language?** [Open an issue on tn3w/bookinfo](https://github.com/tn3w/bookinfo/issues/new?title=New%20client) with a link to it, so it can be added as an official client and documented here.\n\n## Conventions\n\n**Rate limit:** up to 50 requests every 10 seconds per IP address. Clients that exceed it get HTTP 429 (`rate_limited`); wait and retry, honouring `Retry-After` when present.\n\n**CORS:** `/api/v1/*`, `/openapi.json` and the images send `Access-Control-Allow-Origin: *`, so browser apps can call them directly.\n\n**Caching:** successful answers are public (`max-age=3600, s-maxage=604800`) with an `ETag` that changes with the data; send it as `If-None-Match` to get an empty 304 while nothing changed. Errors and `/api/v1/random` are `no-store`.\n\n**Shape:** fields without a value are left out. Ids are stable: works have one id for all language editions, series the work id of their first volume. Old work ids answer 301 to the current one.\n\n**Links** follow from the ids: a book's page is `https://shlf.bid/b/{id}/{language}`, an author's `https://shlf.bid/a/{id}`, a series' `https://shlf.bid/series/{id}/{language}`. Images add `/{width}.avif` to the page of a book with `cover` or an author with `photo`.\n\n**Lists:** `limit` sets the size of a page and has its own range per endpoint, named in its description and in the error. `more` says whether another page follows and `next` is its `cursor`. Catalogues in the default order and the works of an author can be walked to the end with `cursor`; `page` (1-50), searches and other orders reach the first 2500 books.\n\n**Errors** look like `{\"error\":{\"code\":\"…\",\"message\":\"…\"}}`: `invalid_parameter` 400, `not_found` 404, `rate_limited` 429, `unavailable` 503 (catalogue loading)."
+    "description": "Free JSON book API behind shlf.bid: millions of works in 30+ languages, authors, series, ISBNs, tags, covers, similar books and recommendations.\n\n**No API key, no sign-up.** Requests need no `Authorization` header; one that is sent is ignored.\n\n## Official clients\n\n| Language | Install | Package |\n| --- | --- | --- |\n| Python | `pip install bookinfo` | [PyPI](https://pypi.org/project/bookinfo/) |\n| JavaScript, TypeScript | `npm install bookinfo-client` | [npm](https://www.npmjs.com/package/bookinfo-client) |\n| Go | `go get github.com/tn3w/bookinfo/packages/go` | [pkg.go.dev](https://pkg.go.dev/github.com/tn3w/bookinfo/packages/go) |\n| Rust | `cargo add bookinfo` | [crates.io](https://crates.io/crates/bookinfo) |\n| Ruby | `gem install bookinfo` | [RubyGems](https://rubygems.org/gems/bookinfo) |\n\n```python\nimport bookinfo\n\nbook = bookinfo.isbn(\"978-0-7475-3269-9\")\nprint(book.title, book.year)\n\nfor book in bookinfo.search(\"dune\", year_to=1970):\n    print(book.title, bookinfo.cover_url(book, width=640))\n```\n\nThey have one call per operation below, typed results and automatic retries. Examples for every language: [shlf.bid/api](https://shlf.bid/api#clients), source: [tn3w/bookinfo](https://github.com/tn3w/bookinfo).\n\n**Wrote a client for another language?** [Open an issue on tn3w/bookinfo](https://github.com/tn3w/bookinfo/issues/new?title=New%20client) with a link to it, so it can be added as an official client and documented here.\n\n## Conventions\n\n**Rate limit:** up to 50 requests every 10 seconds per IP address. Clients that exceed it get HTTP 429 (`rate_limited`); wait and retry, honouring `Retry-After` when present.\n\n**CORS:** `/api/v1/*`, `/openapi.json` and the images send `Access-Control-Allow-Origin: *`, so browser apps can call them directly.\n\n**Caching:** successful answers are public for an hour (`max-age=3600, s-maxage=3600`) with an `ETag` that changes with the data; send it as `If-None-Match` to get an empty 304 while nothing changed. Errors and `/api/v1/random` are `no-store`.\n\n**Shape:** fields without a value are left out. Ids are stable: works have one id for all language editions, series the work id of their first volume. Ids of merged works and authors answer 301 to the current one.\n\n**Corrections** that readers send and Shelf accepts are in every answer within about an hour. Books that readers added have ids from 4000000000 on until the next catalogue gives them a lasting one, and their page is the one `/b/{id}/{language}` leads to.\n\n**Links** follow from the ids: a book's page is `https://shlf.bid/b/{id}/{language}`, an author's `https://shlf.bid/a/{id}`, a series' `https://shlf.bid/series/{id}/{language}`. Images add `/{width}.avif` to the page of a book with `cover` or an author with `photo`.\n\n**Lists:** `limit` sets the size of a page and has its own range per endpoint, named in its description and in the error. `more` says whether another page follows and `next` is its `cursor`. Catalogues in the default order and the works of an author can be walked to the end with `cursor`; `page` (numbers 1-50), searches and other orders reach the first 2500 books.\n\n**Errors** look like `{\"error\":{\"code\":\"…\",\"message\":\"…\"}}`: `invalid_parameter` 400, `not_found` 404, `rate_limited` 429, `unavailable` 503 (catalogue loading)."
   },
   "servers": [
     {
@@ -1844,7 +1844,7 @@
           "Covers"
         ],
         "summary": "Book cover, 2:3",
-        "description": "Immutable, cached for a year.",
+        "description": "Cached for a year; images that readers replaced for an hour.",
         "parameters": [
           {
             "$ref": "#/components/parameters/id"
@@ -1879,7 +1879,7 @@
             "description": "AVIF image",
             "headers": {
               "Cache-Control": {
-                "description": "Images never change",
+                "description": "Shorter for replaced images",
                 "schema": {
                   "type": "string"
                 },
@@ -1900,10 +1900,10 @@
           "Covers"
         ],
         "summary": "Author photo, square",
-        "description": "Immutable, cached for a year.",
+        "description": "Cached for a year; images that readers replaced for an hour.",
         "parameters": [
           {
-            "$ref": "#/components/parameters/id"
+            "$ref": "#/components/parameters/author_id"
           },
           {
             "name": "width",
@@ -1924,7 +1924,7 @@
             "description": "AVIF image",
             "headers": {
               "Cache-Control": {
-                "description": "Images never change",
+                "description": "Shorter for replaced images",
                 "schema": {
                   "type": "string"
                 },
@@ -1954,7 +1954,7 @@
       "page": {
         "name": "page",
         "in": "query",
-        "description": "1-50, and at most 2500 books deep: `page` * `limit`. Use `cursor` to go further",
+        "description": "Number of the page, 1-50. How many books it has is up to `limit` (1-250), but `page` * `limit` is at most 2500. Use `cursor` to go further",
         "schema": {
           "type": "integer",
           "minimum": 1,
@@ -2223,7 +2223,7 @@
         "properties": {
           "id": {
             "type": "integer",
-            "description": "Author id, for `/api/v1/authors/{id}`"
+            "description": "Author id, for `/api/v1/authors/{id}`; 0 if the author has no page yet"
           },
           "name": {
             "type": "string",
@@ -2294,7 +2294,7 @@
           },
           "year": {
             "type": "integer",
-            "description": "Year first published"
+            "description": "Year first published, as corrected by research and readers"
           },
           "cover": {
             "type": "boolean",

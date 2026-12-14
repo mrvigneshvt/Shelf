@@ -747,7 +747,7 @@ async fn editions_credits_series_and_duplicates_can_be_edited() {
     assert!(!page.contains("/b/12/en/320.avif"), "the wrong cover is gone");
     assert!(!test.page("/b/12/sv").await.contains("Desert Tales"), "another language");
     assert!(test.page("/a/100/en").await.contains("/b/12/en"), "a book of the author");
-    assert_eq!(test.redirect(&format!("/isbn/{isbn}")).await.1, "/b/12");
+    assert_eq!(test.redirect(&format!("/isbn/{isbn}")).await.1, "/b/12/en");
 
     let series = |field: &str, value: &str| {
         let series = json!({ "kind": "series", "id": 10 });
@@ -912,6 +912,136 @@ async fn accepted_images_replace_those_at_the_addresses_of_the_catalogue() {
     for address in ["/b/12/en/160.avif", "/a/100/192.avif"] {
         assert_eq!(test.get(address).await.status, StatusCode::NOT_FOUND, "{address}");
     }
+}
+
+fn new(field: &str, value: &str) -> Value {
+    json!({ "kind": "new", "id": 1, "field": field, "value": value,
+        "source": "https://library.example.com/harbour" })
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_api_answers_as_edited() {
+    let test = Test::with_key();
+    let mut translation = change("title_translation", "", "Wüstenplanet Arrakis");
+    translation["detail"] = json!("de");
+    let year = test.json("/api/v1/works/12").await["year"].to_string();
+    let edits = json!([
+        change("title", "Dune", "Sandworms Rising"),
+        change("first_published", &year, "1987"),
+        translation,
+    ]);
+    let (status, answer) = test.edit(EDIT_KEY, edits).await;
+    assert_eq!(status, 200, "{answer}");
+    test.reloaded().await;
+    for address in [
+        "search?q=sandworms",
+        "search?q=dune",
+        "search?q=sandworms+rising+herbert",
+        "search?q=w%C3%BCstenplanet+arrakis",
+        "search?year_from=1987&year_to=1987&language=en",
+        "catalogue/en?year_from=1987&year_to=1987",
+        "works?ids=12",
+    ] {
+        let found = test.json(&format!("/api/v1/{address}")).await;
+        let book = &found["results"][0];
+        assert_eq!((&book["id"], &book["year"]), (&json!(12), &json!(1987)), "{address}");
+        assert_eq!(book["title"], "Sandworms Rising", "{address}");
+    }
+    let work = test.json("/api/v1/works/12").await;
+    assert_eq!(
+        (&work["year"], &work["title"]),
+        (&json!(1987), &json!("Sandworms Rising"))
+    );
+    assert!(!test.ids("/api/v1/search?year_to=1970&language=en").await.contains(&12));
+    let suggested = test.json("/api/v1/suggest?q=sandworms+ris").await;
+    assert_eq!(suggested["suggestions"][0]["label"], "Sandworms Rising");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_api_answers_one_record_for_duplicates() {
+    let test = Test::with_key();
+    let merge = |kind: &str, id: u32, into: &str| {
+        json!({ "kind": kind, "id": id, "field": "merged_into", "value": into,
+            "source": "https://library.example.com/1" })
+    };
+    let total = test.json("/api/v1/catalogue/en").await["total"].as_u64().unwrap();
+    let edits = json!([merge("work", 13, "12"), merge("author", 102, "101")]);
+    let (status, answer) = test.edit(EDIT_KEY, edits).await;
+    assert_eq!(status, 200, "{answer}");
+    test.reloaded().await;
+    for (address, target) in [
+        ("works/13?language=en", "works/12?language=en"),
+        ("similar/13", "similar/12"),
+        ("authors/102", "authors/101"),
+        ("authors/102/works?limit=5", "authors/101/works?limit=5"),
+    ] {
+        let target = (301, format!("/api/v1/{target}"));
+        assert_eq!(test.redirect(&format!("/api/v1/{address}")).await, target);
+    }
+    for address in ["search?q=foundation", "catalogue/en", "authors/101/works"] {
+        let found = test.ids(&format!("/api/v1/{address}")).await;
+        assert!(!found.contains(&13), "{address}");
+    }
+    assert_eq!(test.ids("/api/v1/works?ids=13").await, [12]);
+    assert_eq!(test.json("/api/v1/catalogue/en").await["total"], total - 1);
+    let author = test.json("/api/v1/authors/101").await;
+    let works = test.json("/api/v1/authors/101/works").await;
+    assert_eq!(author["work_count"], works["total"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_api_has_books_that_visitors_added() {
+    let test = Test::with_key();
+    let isbn = "9783161484100";
+    let book = json!([
+        new("title", "The Harbour"),
+        new("author", "Frank Herbert"),
+        new("language", "en"),
+        new("first_published", "1971"),
+        new("isbn", isbn),
+        new("summary", "A keeper waits for the last ship of the year."),
+    ]);
+    let (status, answer) = test.edit(EDIT_KEY, book).await;
+    assert_eq!(status, 200, "{answer}");
+    test.reloaded().await;
+    let id = 4_000_001_001_u64;
+    let herbert = test.json("/api/v1/works/12").await["authors"][0]["id"].clone();
+    for address in [
+        "search?q=harbour".to_string(),
+        "search?q=the+harbour+herbert&language=en&year_from=1971".to_string(),
+        format!("search?q={isbn}"),
+        format!("authors/{herbert}/works?sort=newest"),
+        format!("works?ids={id}"),
+    ] {
+        let found = test.ids(&format!("/api/v1/{address}")).await;
+        assert!(found.contains(&id), "{address}");
+    }
+    assert!(!test.ids("/api/v1/search?q=harbour&language=de").await.contains(&id));
+    assert_eq!(test.json(&format!("/api/v1/isbn/{isbn}")).await["book"]["id"], id);
+    let work = test.json(&format!("/api/v1/works/{id}")).await;
+    assert_eq!((&work["title"], &work["year"]), (&json!("The Harbour"), &json!(1971)));
+    assert_eq!((&work["authors"][0]["id"], &work["isbns"][0]), (&herbert, &json!(isbn)));
+    assert_eq!(test.redirect(&format!("/b/{id}/en")).await.1, "/n/1001");
+    let spec = fs::read_to_string("static/openapi.json").unwrap();
+    let spec: Value = serde_json::from_str(&spec).unwrap();
+    let schema = json!({ "$ref": "#/components/schemas/Work" });
+    assert_eq!(mismatch(&spec, &schema, &work, "work"), None);
+}
+
+#[tokio::test]
+async fn researched_years_and_isbns_are_found() {
+    let year = |id: u32, year: u32| {
+        let value = year.to_string();
+        json!({ "kind": "work", "id": id.to_string(), "field": "first_published",
+            "value": value, "year": year })
+    };
+    let facts = format!("{}\n{}\n", year(12, 1963), year(10, 2777));
+    let test = Test::start(Test::prepare(&[CATALOGUE], &facts));
+    assert_eq!(test.json("/api/v1/works/10").await["year"], 1997, "no such year");
+    assert_eq!(test.json("/api/v1/works/12").await["year"], 1963);
+    assert_eq!(test.ids("/api/v1/search?year_from=1963&year_to=1963").await, [12]);
+    assert!(test.page("/s?q=dune").await.contains("1963"));
+    assert_eq!(test.ids("/api/v1/search?q=978-0-7475-3269-9").await, [10]);
 }
 
 #[tokio::test(flavor = "multi_thread")]

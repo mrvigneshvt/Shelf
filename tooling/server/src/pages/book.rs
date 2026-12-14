@@ -2,6 +2,7 @@ use super::*;
 use crate::{
     covers,
     edits::{ROLES, WORK},
+    lists::added_number,
     shelf::{Printing, now},
 };
 use bookinfo::offline::{
@@ -84,6 +85,9 @@ pub async fn book_or_cover(
 }
 
 fn book(shelf: &Shelf, id: u32, code: Option<&str>) -> Response {
+    if let Some(number) = added_number(id) {
+        return moved(format!("/n/{number}"));
+    }
     if let Some(into) = shelf.changes.merged_into(WORK, id) {
         return moved(format!("/b/{into}"));
     }

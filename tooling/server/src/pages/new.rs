@@ -36,8 +36,7 @@ struct NewBook<'a> {
 
 impl<'a> NewBook<'a> {
     fn all(&self, field: &str) -> Vec<&'a str> {
-        let edits = self.shelf.changes.about(NEW, self.id);
-        edits.filter(|edit| edit.field == field).map(|edit| &*edit.value).collect()
+        self.shelf.changes.values(NEW, self.id, field).collect()
     }
 
     fn first(&self, field: &str) -> &'a str {
@@ -70,14 +69,8 @@ impl<'a> NewBook<'a> {
     }
 }
 
-/// New books whose title or author has all words, or that are by this author.
-pub fn rows<'a>(
-    shelf: &'a Shelf,
-    is_wanted: impl Fn(&str, &[&str]) -> bool,
-) -> Vec<Row<'a>> {
-    let books = shelf.changes.new_books().map(|id| NewBook { shelf, id });
-    let wanted = books.filter(|book| is_wanted(book.first("title"), &book.all("author")));
-    wanted.map(|book| book.row()).collect()
+pub fn row(shelf: &Shelf, id: u32) -> Row<'_> {
+    NewBook { shelf, id }.row()
 }
 
 pub async fn new_book(Loaded(shelf): Loaded, Path(id): Path<u32>) -> Response {

@@ -21,10 +21,8 @@ use guard::Guard;
 pub use log::Changes;
 use log::{Entry, Suggestion, random_hex};
 use page::{Page, Reader, Source, normalized};
-pub use rules::{AUTHOR, EDITION, Edit, NEW, NO_IMAGE, ROLES, SERIES, WORK};
-use rules::{
-    Check, MAX_EDITS, MERGED, NEEDED, OTHER, fields, is_image, is_single, is_written,
-};
+pub use rules::{AUTHOR, EDITION, Edit, MERGED, NEW, NO_IMAGE, ROLES, SERIES, WORK};
+use rules::{Check, MAX_EDITS, NEEDED, OTHER, fields, is_image, is_single, is_written};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};

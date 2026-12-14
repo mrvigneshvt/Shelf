@@ -1,9 +1,9 @@
 use super::*;
-use crate::random_number;
+use crate::{lists::Place, random_number};
 use axum::http::header::CACHE_CONTROL;
+use bookinfo::Options;
 use bookinfo::offline::{
     books::POPULAR, isbn::isbn_key, languages::native_name, library::Found,
-    search::Query as Search,
 };
 use std::collections::HashSet;
 
@@ -72,25 +72,23 @@ pub async fn search(
     if query.is_empty() {
         return Redirect::to("/").into_response();
     }
-    if let Some(found) = isbn_key(query).and_then(|key| shelf.books.isbn(key)) {
-        return Redirect::to(&shelf.link(shelf.books.edition(found))).into_response();
+    if let Some(place) = isbn_key(query).and_then(|key| shelf.place_of_isbn(key)) {
+        return Redirect::to(&place_link(&shelf, place)).into_response();
     }
     let page = parameters.p.min(MAX_RESULTS_PAGE);
     let (start, end) = (page * RESULTS_PER_PAGE, (page + 1) * RESULTS_PER_PAGE);
-    let hits = Search::new(&shelf.books, query).search(end + 1, |_, _| true);
-    let found = hits.iter().map(|hit| hit.edition);
-    let found = found.filter(|&hit| !shelf.is_merged(shelf.books.edition(hit)));
-    let found: Vec<u32> = found.collect();
+    let everything = shelf.filter(&Options::default()).expect("no option is wrong");
+    let found = shelf.found(query, end + 1, &everything);
     let mut authors = Vec::new();
     if page == 0 {
         let searched = &found[..found.len().min(SEARCHED_FOR_AUTHORS)];
-        authors = shelf.named_authors(searched, query);
+        authors = shelf.found_authors(searched, query);
         authors.truncate(FOUND_AUTHORS);
     }
     let authors = authors.into_iter().map(|(index, name)| {
         let author = shelf.books.author(index);
         let born = (author.born > 0).then(|| format!("born {}", author.born));
-        let books = counted(shelf.books.author_works(index).len(), "book");
+        let books = counted(shelf.author_places(index, None).len(), "book");
         FoundAuthor {
             number: author.number,
             name,
@@ -99,20 +97,25 @@ pub async fn search(
         }
     });
     let base = format!("/s?q={}", encoded(query));
-    let lowered = query.to_lowercase();
-    let added = super::new::rows(&shelf, |title, authors| {
-        let text = format!("{title} {}", authors.join(" ")).to_lowercase();
-        page == 0 && lowered.split_whitespace().all(|word| text.contains(word))
+    let rows = found.iter().take(end).skip(start).map(|&place| match place {
+        Place::Edition(number) => row(&shelf, number),
+        Place::Added(number) => super::new::row(&shelf, number),
     });
-    let rows = found.iter().take(end).skip(start).map(|&number| row(&shelf, number));
     render(Results {
         query,
         encoded: encoded(query),
         authors: authors.collect(),
-        rows: added.into_iter().chain(rows).collect(),
+        rows: rows.collect(),
         previous: page.checked_sub(1).map(|page| page_link(&base, page)),
         next: (found.len() > end).then(|| page_link(&base, page + 1)),
     })
+}
+
+fn place_link(shelf: &Shelf, place: Place) -> String {
+    match place {
+        Place::Edition(number) => shelf.link(shelf.books.edition(number)),
+        Place::Added(number) => format!("/n/{number}"),
+    }
 }
 
 fn encoded(text: &str) -> String {
@@ -127,14 +130,8 @@ fn encoded(text: &str) -> String {
 }
 
 pub async fn isbn(Loaded(shelf): Loaded, Path(isbn): Path<String>) -> Response {
-    let digits: String = isbn.chars().filter(char::is_ascii_digit).collect();
-    if let Some(book) = shelf.changes.book_of(&digits) {
-        return Redirect::to(&format!("/b/{book}")).into_response();
-    }
-    match isbn_key(&isbn).and_then(|key| shelf.books.isbn(key)) {
-        Some(found) => {
-            Redirect::to(&shelf.link(shelf.books.edition(found))).into_response()
-        }
+    match isbn_key(&isbn).and_then(|key| shelf.place_of_isbn(key)) {
+        Some(place) => Redirect::to(&place_link(&shelf, place)).into_response(),
         None => not_found(),
     }
 }

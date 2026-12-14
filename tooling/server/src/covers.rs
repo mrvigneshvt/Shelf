@@ -1,4 +1,9 @@
-use crate::{Loaded, Site, edits::NO_IMAGE, not_found, random_number};
+use crate::{
+    Loaded, Site,
+    edits::{NEW, NO_IMAGE},
+    lists::added_number,
+    not_found, random_number,
+};
 use axum::{
     body::Bytes,
     http::{StatusCode, header},
@@ -126,6 +131,10 @@ pub async fn book(
     (id, code, file): (u32, &str, &str),
 ) -> Response {
     let Some(width) = Shape::Book.width(file) else { return not_found() };
+    if let Some(number) = added_number(id) {
+        let image = shelf.changes.text(NEW, number, "cover", "").unwrap_or(NO_IMAGE);
+        return accepted(site, image, width).await;
+    }
     let language = shelf.books.language(code);
     let group = shelf.books.group(id);
     let number = group.zip(language);

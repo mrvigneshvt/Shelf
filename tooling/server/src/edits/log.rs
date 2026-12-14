@@ -248,7 +248,7 @@ impl Changes {
         found.flatten().into_iter().flatten()
     }
 
-    fn all(&self, kind: &str) -> impl Iterator<Item = &Edit> {
+    pub fn all(&self, kind: &str) -> impl Iterator<Item = &Edit> {
         let kinds = target(kind, 0)..=target(kind, u32::MAX);
         self.added.range(kinds).flat_map(|(_, edits)| edits)
     }
@@ -303,6 +303,11 @@ impl Changes {
         let mut edits = self.about(kind, id);
         let found = edits.find(|edit| edit.field == field && edit.language == language);
         found.map(|edit| edit.value.as_str())
+    }
+
+    pub fn values(&self, kind: &str, id: u32, field: &str) -> impl Iterator<Item = &str> {
+        let edits = self.about(kind, id).filter(move |edit| edit.field == field);
+        edits.map(|edit| edit.value.as_str())
     }
 
     /// The edited title, name, text or year of a place.

@@ -1,5 +1,5 @@
 use super::*;
-use crate::{covers, edits::AUTHOR};
+use crate::{covers, edits::AUTHOR, lists::Place};
 use bookinfo::offline::names::aliases;
 
 const SERIES_WORKS: usize = 100;
@@ -99,7 +99,7 @@ fn author(shelf: &Shelf, number: u32, code: Option<&str>, page: usize) -> Respon
     let series = author_series(shelf, &shown, language);
     shown.sort_by_key(|&number| {
         let edition = books.edition(number);
-        (edition.year.wrapping_sub(1), edition.language != language)
+        (shelf.year(edition).wrapping_sub(1), edition.language != language)
     });
     let rows = shown[pager.shown.clone()].iter().map(|&number| {
         let mut row = row(shelf, number);
@@ -110,6 +110,11 @@ fn author(shelf: &Shelf, number: u32, code: Option<&str>, page: usize) -> Respon
         row
     });
 
+    let added = shelf.author_places(index, Some(language)).into_iter();
+    let added = added.filter_map(|place| match place {
+        Place::Added(number) if page == 0 => Some(super::new::row(shelf, number)),
+        _ => None,
+    });
     let about = shelf.facts.author(number);
     let name = shelf.author_name(index, Some(language));
     let person = books.person(index);
@@ -180,10 +185,7 @@ fn author(shelf: &Shelf, number: u32, code: Option<&str>, page: usize) -> Respon
         link: pager.link,
         data: linked_data(data),
         rows: rows.collect(),
-        added: super::new::rows(shelf, |_, authors| {
-            let is_own = |name: &&str| books.author_of_name(name) == Some(index);
-            page == 0 && authors.iter().any(is_own)
-        }),
+        added: added.collect(),
         previous: pager.previous,
         next: pager.next,
         awards,

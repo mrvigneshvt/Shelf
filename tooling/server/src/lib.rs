@@ -1,6 +1,8 @@
+mod answers;
 mod api;
 mod covers;
 mod edits;
+mod lists;
 mod pages;
 mod requests;
 mod shelf;
@@ -46,6 +48,9 @@ const MAX_PAGE: usize = 50;
 const NOT_FOUND: &str = include_str!("../static/404.html");
 const PAGE_CACHE: &str = "public, max-age=3600, s-maxage=604800, \
     stale-while-revalidate=604800, stale-if-error=2592000";
+/// Edits cannot clear the lists they change from the cache, so those stay for an hour.
+const API_CACHE: &str = "public, max-age=3600, s-maxage=3600, \
+    stale-while-revalidate=86400, stale-if-error=2592000";
 const SITEMAP_CACHE: &str = "public, max-age=600, s-maxage=86400";
 
 /// Where the site finds its data and keeps its covers.
@@ -136,6 +141,7 @@ async fn prepare(
         };
     };
 
+    let is_api = uri.path().starts_with("/api/") || uri.path() == "/suggest";
     let version = format!("W/\"{:x}\"", shelf.version);
     let known = request.headers().get(header::IF_NONE_MATCH);
     let known = known.and_then(|known| known.to_str().ok()).unwrap_or_default();
@@ -153,11 +159,15 @@ async fn prepare(
         response.headers_mut().insert(header::ETAG, version);
     }
     let status = response.status();
-    if status.is_success() || status.is_redirection() {
-        cached(response)
-    } else {
-        response
+    if !status.is_success() && !status.is_redirection() {
+        return response;
     }
+    if is_api {
+        let policy = HeaderValue::from_static(API_CACHE);
+        response.headers_mut().insert(header::CACHE_CONTROL, policy);
+        return response;
+    }
+    cached(response)
 }
 
 fn cached(mut response: Response) -> Response {
@@ -324,11 +334,8 @@ impl Loader {
             translations: translations.unwrap_or_default(),
         };
         let version = now.as_nanos() as u64;
-        site.shelf.store(Some(Arc::new(Shelf {
-            library,
-            changes: changes.unwrap_or_default(),
-            version,
-        })));
+        let shelf = Shelf::new(library, changes.unwrap_or_default(), version);
+        site.shelf.store(Some(Arc::new(shelf)));
         eprintln!("serving {}", self.catalogue.display());
     }
 }

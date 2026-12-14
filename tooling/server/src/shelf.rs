@@ -1,4 +1,7 @@
-use crate::edits::{AUTHOR, Changes, EDITION, Edit, NO_IMAGE, SERIES, WORK};
+use crate::{
+    edits::{AUTHOR, Changes, EDITION, Edit, NO_IMAGE, SERIES, WORK},
+    lists::{Overlay, first_year},
+};
 use bookinfo::offline::{
     Library,
     books::{self, Card, Details, Edition, Person},
@@ -6,7 +9,6 @@ use bookinfo::offline::{
     library::{Series, is_open_library},
     names::formats,
 };
-use bookinfo::{Author, Text, Work};
 use std::{
     io,
     ops::Deref,
@@ -23,6 +25,7 @@ const MANY_WORKS: usize = 2000;
 pub struct Shelf {
     pub library: Library,
     pub changes: Arc<Changes>,
+    pub overlay: Arc<Overlay>,
     pub version: u64,
 }
 
@@ -40,14 +43,15 @@ pub fn now() -> u64 {
 }
 
 impl Shelf {
+    pub fn new(library: Library, changes: Arc<Changes>, version: u64) -> Shelf {
+        let overlay = Arc::new(Overlay::new(&library, &changes));
+        Shelf { library, changes, overlay, version }
+    }
+
     /// Reads a catalogue and what `data` has about it, once.
     pub fn open(catalogue: &Path, data: &Path) -> io::Result<Shelf> {
         let library = Library::open(catalogue).and_then(|books| books.with_data(data));
-        Ok(Shelf {
-            library: library.map_err(io::Error::other)?,
-            changes: Arc::default(),
-            version: 0,
-        })
+        Ok(Shelf::new(library.map_err(io::Error::other)?, Arc::default(), 0))
     }
 }
 
@@ -76,8 +80,8 @@ impl Shelf {
     }
 
     pub fn year(&self, edition: &Edition) -> u16 {
-        let edited = self.changes.text("work", self.id(edition), "first_published", "");
-        edited.and_then(|year| year.parse().ok()).unwrap_or(edition.year)
+        let id = self.id(edition);
+        first_year(&self.changes, self.facts.work(id), id, edition.year)
     }
 
     pub fn description<'a>(
@@ -194,12 +198,6 @@ impl Shelf {
     /// Whether an edit says that this book is the same as another one.
     pub fn is_merged(&self, edition: &Edition) -> bool {
         self.changes.merged_into(WORK, self.id(edition)).is_some()
-    }
-
-    /// The author that stands for this one after edits.
-    fn merged_author(&self, index: u32) -> u32 {
-        let number = self.changes.merged_into(AUTHOR, self.author_number(index));
-        number.and_then(|number| self.books.author_of_number(number)).unwrap_or(index)
     }
 
     /// The authors of a book as index, if they have a page, and name.
@@ -364,51 +362,6 @@ impl Printing {
         ];
         let fields = fields.into_iter().map(|(name, value)| (name, value.as_str()));
         fields.filter(|(_, value)| !value.is_empty())
-    }
-}
-
-/// Answers of the API with what was edited. Facts are in them already.
-impl Shelf {
-    pub fn edited_work(&self, mut work: Work) -> Work {
-        let language = work.book.language.clone();
-        let edited = |field: &str, language: &str| {
-            let text = self.changes.text("work", work.book.id, field, language);
-            text.map(str::to_string)
-        };
-        let (title, summary) = (edited("title", &language), edited("summary", &language));
-        let cover = edited("cover", &language);
-        let year = edited("first_published", "").and_then(|year| year.parse().ok());
-        if let Some(title) = title {
-            work.book.title = title;
-        }
-        if let Some(text) = summary {
-            let mut description = Text::default();
-            (description.language, description.text) = (language, text);
-            work.description = Some(description);
-            work.translated = false;
-        }
-        work.book.year = year.or(work.book.year);
-        if let Some(cover) = cover {
-            work.book.cover = cover != NO_IMAGE;
-        }
-        work
-    }
-
-    pub fn edited_author(&self, mut author: Author) -> Author {
-        let index = self.books.author_of_number(author.id);
-        let mut languages = index.into_iter().flat_map(|index| {
-            self.books.author_languages(index).map(|language| self.books.code(language))
-        });
-        let edited = languages.find_map(|language| {
-            self.changes.text("author", author.id, "name", language)
-        });
-        if let Some(name) = edited {
-            author.name = name.to_string();
-        }
-        if let Some(photo) = self.edited_photo(author.id) {
-            author.photo = photo != NO_IMAGE;
-        }
-        author
     }
 }
 
