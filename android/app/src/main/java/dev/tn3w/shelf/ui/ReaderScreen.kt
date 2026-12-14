@@ -508,7 +508,9 @@ private fun BrightnessSwipe(
     val context = LocalContext.current
     val window = LocalActivity.current?.window
     val save by rememberUpdatedState(onSave)
-    var brightness by remember(saved) { mutableStateOf(saved) }
+    var brightness by remember(saved) {
+        mutableStateOf(saved?.coerceAtLeast(MIN_BRIGHTNESS))
+    }
     var dragging by remember { mutableStateOf(false) }
     var start by remember { mutableFloatStateOf(0f) }
     var travelled by remember { mutableFloatStateOf(0f) }
@@ -1866,15 +1868,8 @@ private fun Pages(
                             viewModel.listenOpen = open
                             if (open) chrome = false
                         },
-                        // Dock drags scroll the sheet and never swipe brightness.
                         onSettings = { state.navigator.settings(SettingsPage.Listening) },
-                        modifier = Modifier
-                            .pointerInput(Unit) {
-                                detectVerticalDragGestures { change, _ ->
-                                    change.consume()
-                                }
-                            }
-                            .dockFrame(),
+                        modifier = Modifier.dockFrame(),
                     )
                 }
             }
@@ -1945,7 +1940,9 @@ private fun freeFling(): TargetedFlingBehavior {
 @Composable
 private fun Modifier.floating(shape: Shape): Modifier {
     val lift = if (Look.colors.plain) 0.dp else 14.dp
-    return shadow(lift, shape).surface(shape).blockTouches()
+    return shadow(lift, shape).surface(shape).pointerInput(Unit) {
+        detectVerticalDragGestures { change, _ -> change.consume() }
+    }
 }
 
 @Composable
