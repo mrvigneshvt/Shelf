@@ -1866,11 +1866,13 @@ private fun Pages(
                             viewModel.listenOpen = open
                             if (open) chrome = false
                         },
-                        // Dock drags scroll the sheet or do nothing, never change brightness.
+                        // Dock drags scroll the sheet and never swipe brightness.
                         onSettings = { state.navigator.settings(SettingsPage.Listening) },
                         modifier = Modifier
                             .pointerInput(Unit) {
-                                detectVerticalDragGestures { change, _ -> change.consume() }
+                                detectVerticalDragGestures { change, _ ->
+                                    change.consume()
+                                }
                             }
                             .dockFrame(),
                     )
